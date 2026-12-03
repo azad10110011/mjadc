@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Button, Input, Card, CardContent } from '@/components/ui'
 import { useAuth } from '@/contexts/AuthContext'
 import type { User } from '@/types'
+import AppDownloads from '@/components/AppDownloads'
 
 export default function TeacherLoginPage() {
   const router = useRouter()
@@ -47,7 +48,7 @@ export default function TeacherLoginPage() {
   }
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-md items-center px-4">
+    <div className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-8">
       <Card className="w-full">
         <CardContent className="space-y-6 pt-6">
           <div className="text-center">
@@ -63,6 +64,9 @@ export default function TeacherLoginPage() {
           </form>
         </CardContent>
       </Card>
+      <div className="w-full pb-8">
+        <AppDownloads audience="staff" heading="Get the MJADC Staff app" />
+      </div>
     </div>
   )
 }

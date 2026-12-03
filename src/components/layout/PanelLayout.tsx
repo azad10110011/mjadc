@@ -9,7 +9,8 @@ import {
   Calendar, Image, Settings, LogOut, Menu, X, UserCheck, ListPlus,
   ClipboardList, Upload, Download, CheckSquare,
   UserPlus, UserCog, ChevronLeft, ChevronDown, KeyRound, Receipt, MapPin, Type, Award, DollarSign, CreditCard,
-  ArrowLeftRight, ShieldOff, Star, Landmark, History, Camera } from 'lucide-react'
+  ArrowLeftRight, ShieldOff, ShieldCheck, Star, Landmark, History, Camera, Smartphone, FolderOpen, Bell,
+  MessageCircle, MessagesSquare, FileSpreadsheet } from 'lucide-react'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui'
 import { useAuth } from '@/contexts/AuthContext'
@@ -17,8 +18,11 @@ import type { UserRole } from '@/types'
 import { canOpenPage, isAdminUser, normPath, pageKeyFor } from '@/lib/permissions'
 import { APP_KIND, APP_LOGIN, APP_MODE } from '@/lib/appMode'
 import { OfflineScreen } from '@/components/layout/OfflineScreen'
+import { api } from '@/lib/api'
+import { buildNav, cachedMenuConfig, defaultHrefs, hrefKey, isExternal, loadMenuConfig, MENU_CHANGED_EVENT, type MenuConfig } from '@/lib/panelMenu'
 
-const INACTIVITY_MS = 5 * 60 * 1000
+/** Fallback inactivity timeout (minutes) when the admin hasn't configured one. */
+const DEFAULT_INACTIVITY_MIN = 10
 const CHECK_INTERVAL_MS = 30 * 1000
 
 export type PanelRole = 'admin' | 'student' | 'teacher' | 'staff' | 'exam_controller' | 'principal' | 'administration'
@@ -96,9 +100,13 @@ const PAGE_SUB_ITEMS: SubNavItem[] = [
 export const panelNav: Record<PanelRole, NavItem[]> = {
   admin: [
     { label: 'Dashboard', href: '/p_Xk7mN', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: 'Push Notifications', href: '/p_Xk7mN/notifications', icon: <Bell className="h-4 w-4" /> },
+    { label: 'Student–Teacher Messages', href: '/p_Xk7mN/messages', icon: <MessagesSquare className="h-4 w-4" /> },
+    { label: 'Mobile App Downloads', href: '/p_Xk7mN/app-downloads', icon: <Smartphone className="h-4 w-4" /> },
     { label: 'Notices', href: '/p_Xk7mN/notices', icon: <FileText className="h-4 w-4" /> },
     { label: 'Internal Exam Management', icon: <GraduationCap className="h-4 w-4" />, children: [
       { label: 'All Results', href: '/p_Xk7mN/results' },
+      { label: 'Upload Marks (Bulk)', href: '/p_Xk7mN/upload-result' },
       { label: 'Result Images', href: '/p_Xk7mN/result-images' },
       { label: 'Result Summary', href: '/p_Xk7mN/result-summary' },
       { label: 'Transcript', href: '/p_Xk7mN/transcript' },
@@ -108,6 +116,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
       { label: 'Exam Paper Selection', href: '/p_Xk7mN/exam-paper-selection' },
       { label: 'Admit Card', href: '/p_Xk7mN/admit-card' },
       { label: 'Mark Entry Form', href: '/p_Xk7mN/mark-entry-form' },
+      { label: 'Absent Students', href: '/p_Xk7mN/exam-absent' },
       { label: 'Exam Fee Set', href: '/p_Xk7mN/exam-fee-set' },
       { label: 'Exam Fee Waiver', href: '/p_Xk7mN/exam-fee-waiver' },
       { label: 'Exam Fee Collection', href: '/p_Xk7mN/exam-fee-collection' },
@@ -145,6 +154,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
       { label: 'All Students', href: '/p_Xk7mN/students' },
       { label: 'Add Student', href: '/p_Xk7mN/students/add' },
       { label: 'Bulk Photo Upload', href: '/p_Xk7mN/students/photos' },
+      { label: 'Bulk Add / Update', href: '/p_Xk7mN/students/bulk' },
       { label: 'Bulk Class Change', href: '/p_Xk7mN/class-change' },
       { label: 'Student Info', href: '/p_Xk7mN/student-info' },
       { label: 'Old Students', href: '/p_Xk7mN/students?class=Old' },
@@ -157,6 +167,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
     { label: 'Co-Curricular', href: '/p_Xk7mN/co-curricular', icon: <Users className="h-4 w-4" /> },
     { label: 'Student Info', href: '/p_Xk7mN/student-info', icon: <FileText className="h-4 w-4" /> },
     { label: 'Attendance', href: '/p_Xk7mN/attendance', icon: <UserCheck className="h-4 w-4" /> },
+    { label: 'Attendance Report', href: '/p_Xk7mN/attendance-report', icon: <FileSpreadsheet className="h-4 w-4" /> },
     { label: 'Achievements', href: '/p_Xk7mN/achievements', icon: <Award className="h-4 w-4" /> },
     { label: 'Academic Approvals', href: '/p_Xk7mN/academic-approvals', icon: <FileText className="h-4 w-4" /> },
     { label: 'Forms', href: '/p_Xk7mN/forms', icon: <Download className="h-4 w-4" /> },
@@ -179,20 +190,31 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
     { label: 'Contact Info', href: '/p_Xk7mN/contact', icon: <MapPin className="h-4 w-4" /> },
     { label: 'Font Settings', href: '/p_Xk7mN/font-settings', icon: <Type className="h-4 w-4" /> },
     { label: 'Settings', href: '/p_Xk7mN/settings', icon: <Settings className="h-4 w-4" /> },
+    { label: 'Menu Builder', href: '/p_Xk7mN/menu-builder', icon: <Menu className="h-4 w-4" /> },
+    { label: 'Two-Factor (2FA)', href: '/p_Xk7mN/two-factor', icon: <ShieldCheck className="h-4 w-4" /> },
+    { label: 'Remote Device Control', href: '/p_Xk7mN/remote-devices', icon: <Smartphone className="h-4 w-4" /> },
+    { label: 'Remote File Manager', href: '/p_Xk7mN/remote-files', icon: <FolderOpen className="h-4 w-4" /> },
     { label: 'ID Cards', href: '/p_Xk7mN/id-cards', icon: <CreditCard className="h-4 w-4" /> },
   ],
   student: [
     { label: 'Dashboard', href: '/p_G9n4s/dashboard', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: 'Notifications', href: '/p_G9n4s/notifications', icon: <Bell className="h-4 w-4" /> },
+    { label: 'My Teachers', href: '/p_G9n4s/teachers', icon: <Users className="h-4 w-4" /> },
+    { label: 'Messages', href: '/p_G9n4s/messages', icon: <MessageCircle className="h-4 w-4" /> },
     { label: 'My Results', href: '/p_G9n4s/results', icon: <GraduationCap className="h-4 w-4" /> },
     { label: 'My Attendance', href: '/p_G9n4s/attendance', icon: <UserCheck className="h-4 w-4" /> },
     { label: 'Pay Fees', href: '/p_G9n4s/pay-fees', icon: <DollarSign className="h-4 w-4" /> },
   ],
   teacher: [
     { label: 'Dashboard', href: '/p_R2t9b', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: 'Notifications', href: '/p_R2t9b/notifications', icon: <Bell className="h-4 w-4" /> },
+    { label: 'My Students', href: '/p_R2t9b/students', icon: <Users className="h-4 w-4" /> },
+    { label: 'Student Messages', href: '/p_R2t9b/messages', icon: <MessageCircle className="h-4 w-4" /> },
     { label: 'Upload Result', href: '/p_R2t9b/upload-result', icon: <Upload className="h-4 w-4" /> },
     { label: 'Result Image Upload', href: '/p_R2t9b/result-images', icon: <Camera className="h-4 w-4" />, appOnly: true },
     { label: 'Update Result', href: '/p_R2t9b/update-result', icon: <FileText className="h-4 w-4" /> },
     { label: 'Attendance', href: '/p_R2t9b/attendance', icon: <UserCheck className="h-4 w-4" /> },
+    { label: 'Attendance Report', href: '/p_R2t9b/attendance-report', icon: <FileSpreadsheet className="h-4 w-4" /> },
     { label: 'Leave Management', href: '/p_R2t9b/leave-management', icon: <ClipboardList className="h-4 w-4" /> },
     { label: 'Form Download', href: '/p_R2t9b/form-download', icon: <Download className="h-4 w-4" /> },
   ],
@@ -250,7 +272,7 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
     if (pathname.startsWith('/p_Xk7mN/board/')) expanded['Board Exam Management'] = true
     if (pathname.startsWith('/p_Xk7mN/teachers/') || pathname === '/p_Xk7mN/teachers') expanded['Teachers'] = true
     if (pathname.startsWith('/p_Xk7mN/staff')) expanded['Staff'] = true
-    if (pathname.startsWith('/p_Xk7mN/results') || pathname.startsWith('/p_Xk7mN/result-summary') || pathname.startsWith('/p_Xk7mN/transcript') || pathname.startsWith('/p_Xk7mN/exam-') || pathname.startsWith('/p_Xk7mN/admit-card') || pathname.startsWith('/p_Xk7mN/mark-entry-form') || pathname.startsWith('/p_Xk7mN/seat-plan') || pathname.startsWith('/p_Xk7mN/duty-letters') || pathname.startsWith('/p_Xk7mN/exams-groups') || pathname.startsWith('/p_Xk7mN/due-rules')) expanded['Internal Exam Management'] = true
+    if (pathname.startsWith('/p_Xk7mN/results') || pathname.startsWith('/p_Xk7mN/result-summary') || pathname.startsWith('/p_Xk7mN/transcript') || pathname.startsWith('/p_Xk7mN/exam-') || pathname.startsWith('/p_Xk7mN/admit-card') || pathname.startsWith('/p_Xk7mN/mark-entry-form') || pathname.startsWith('/p_Xk7mN/upload-result') || pathname.startsWith('/p_Xk7mN/seat-plan') || pathname.startsWith('/p_Xk7mN/duty-letters') || pathname.startsWith('/p_Xk7mN/exams-groups') || pathname.startsWith('/p_Xk7mN/due-rules')) expanded['Internal Exam Management'] = true
     if (pathname.startsWith('/p_Xk7mN/students')) expanded['Student Management'] = true
     if (pathname.startsWith('/p_F7c2j/students')) expanded['Student Management'] = true
     return expanded
@@ -290,37 +312,6 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
     }
   }, [user, loading, role, doLogout, offline])
 
-  useEffect(() => {
-    // Session 116: the mobile app never signs out for inactivity (website only).
-    if (APP_MODE) return
-    const updateActivity = () => { lastActivityRef.current = Date.now() }
-    const handleMove = () => {
-      if (!tickingRef.current) {
-        requestAnimationFrame(() => { updateActivity(); tickingRef.current = false })
-        tickingRef.current = true
-      }
-    }
-    const handleCheck = () => {
-      if (Date.now() - lastActivityRef.current >= INACTIVITY_MS) doLogout()
-    }
-
-    window.addEventListener('mousedown', updateActivity)
-    window.addEventListener('keydown', updateActivity)
-    window.addEventListener('touchstart', updateActivity)
-    window.addEventListener('scroll', updateActivity)
-    window.addEventListener('mousemove', handleMove)
-    const timer = setInterval(handleCheck, CHECK_INTERVAL_MS)
-
-    return () => {
-      window.removeEventListener('mousedown', updateActivity)
-      window.removeEventListener('keydown', updateActivity)
-      window.removeEventListener('touchstart', updateActivity)
-      window.removeEventListener('scroll', updateActivity)
-      window.removeEventListener('mousemove', handleMove)
-      clearInterval(timer)
-    }
-  }, [doLogout])
-
   const availableRoles = useMemo(() => {
     if (!user?.roles) return [role]
     const userRoles = new Set(user.roles as UserRole[])
@@ -341,17 +332,132 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
       ? defaultRole
       : fallbackRole
   useEffect(() => { if (typeof window !== 'undefined') localStorage.setItem('active_panel_role', effectiveRole) }, [effectiveRole])
-  const baseNav = panelNav[effectiveRole] || panelNav[role]
+  // ---- Session 28: admin-customised menu for this panel (Admin › Menu Builder) ----
+  const [menuState, setMenuState] = useState<{ role: PanelRole; cfg: MenuConfig | null } | null>(null)
+  useEffect(() => {
+    let alive = true
+    loadMenuConfig(effectiveRole).then((cfg) => { if (alive) setMenuState({ role: effectiveRole, cfg }) })
+    // Menu Builder saved a new layout in this browser → show it at once
+    const onChange = (e: Event) => {
+      const r = (e as CustomEvent<{ role: PanelRole }>).detail?.role
+      if (r === effectiveRole) setMenuState({ role: r, cfg: cachedMenuConfig(r) ?? null })
+    }
+    window.addEventListener(MENU_CHANGED_EVENT, onChange)
+    return () => { alive = false; window.removeEventListener(MENU_CHANGED_EVENT, onChange) }
+  }, [effectiveRole])
+  const menuCfg = menuState?.role === effectiveRole ? menuState.cfg : (cachedMenuConfig(effectiveRole) ?? null)
+  const defaultNav = panelNav[effectiveRole] || panelNav[role]
+  const baseNav = useMemo(() => buildNav(defaultNav, menuCfg, effectiveRole), [defaultNav, menuCfg, effectiveRole])
+  // pages admin placed in a panel that are not that panel's own: shown only to users who may open them
+  const ownHrefs = useMemo(() => defaultHrefs(defaultNav), [defaultNav])
+  const hrefOwners = useMemo(() => {
+    const m = new Map<string, PanelRole[]>()
+    for (const [r, items] of Object.entries(panelNav) as [PanelRole, NavItem[]][]) {
+      for (const it of items) for (const h of [it.href, ...(it.children || []).map((c) => c.href)]) {
+        if (!h) continue
+        const k = hrefKey(h)
+        m.set(k, [...(m.get(k) || []), r])
+      }
+    }
+    return m
+  }, [])
+  const reachable = useCallback((href: string) => {
+    if (!user || isAdminUser(user)) return true
+    if (ownHrefs.has(hrefKey(href))) return true
+    if (isExternal(href) || !href.startsWith('/p_')) return true // website pages / outside links
+    if (user.permission_keys && pageKeyFor(href, user)) return true // permission-controlled: visibleHref decides
+    const prefix = '/' + href.split('/')[1]
+    const owners = hrefOwners.get(hrefKey(href))
+      || (Object.entries(ROLE_HOME) as [PanelRole, string][]).filter(([, h]) => h === prefix || h.startsWith(prefix + '/')).map(([r]) => r)
+    return owners.some((r) => user.roles.includes(r as unknown as UserRole))
+  }, [user, ownHrefs, hrefOwners])
+
+  // ---- Session 27: unread message count for the student / teacher "Messages" menu item ----
+  const [msgUnread, setMsgUnread] = useState(0)
+  useEffect(() => {
+    if (!user || (effectiveRole !== 'student' && effectiveRole !== 'teacher')) return
+    let alive = true
+    api.get<{ data: { unread: number } }>('/messages/status')
+      .then((r) => { if (alive) setMsgUnread(r.data.unread || 0) })
+      .catch(() => { /* messaging not available yet — no badge */ })
+    return () => { alive = false }
+  }, [user, effectiveRole, pathname])
+  const isMessagesHref = (href?: string) => !!href && /^\/p_(G9n4s|R2t9b)\/messages\/?$/.test(href)
+
+  // ---- Auto-logout timeout, admin-configurable per panel ----
+  // Stored as JSON under the `auto_logout` setting: { default: <min>, admin?: <min>, ... }.
+  // A value of 0 (or missing everywhere) disables inactivity logout for that panel.
+  const [autoLogoutCfg, setAutoLogoutCfg] = useState<Record<string, number> | null>(null)
+  useEffect(() => {
+    let alive = true
+    api.get<{ data: { setting_value: string } }>('/settings/auto_logout')
+      .then((r) => {
+        if (!alive) return
+        try {
+          const parsed = JSON.parse(r.data.setting_value)
+          if (parsed && typeof parsed === 'object') setAutoLogoutCfg(parsed as Record<string, number>)
+        } catch { /* malformed → use default */ }
+      })
+      .catch(() => { /* not set (404) or offline → use default */ })
+    return () => { alive = false }
+  }, [])
+
+  // Milliseconds of inactivity before logout for the active panel; 0 = never.
+  const inactivityMs = useMemo(() => {
+    const cfg = autoLogoutCfg
+    const raw = cfg
+      ? (cfg[effectiveRole] ?? cfg.default ?? DEFAULT_INACTIVITY_MIN)
+      : DEFAULT_INACTIVITY_MIN
+    const min = Number(raw)
+    if (!Number.isFinite(min) || min <= 0) return 0
+    return min * 60 * 1000
+  }, [autoLogoutCfg, effectiveRole])
+
+  useEffect(() => {
+    // Session 116: the mobile app never signs out for inactivity (website only).
+    if (APP_MODE) return
+    if (inactivityMs <= 0) return // admin disabled auto-logout for this panel
+    lastActivityRef.current = Date.now() // restart the clock when the timeout changes
+    const updateActivity = () => { lastActivityRef.current = Date.now() }
+    const handleMove = () => {
+      if (!tickingRef.current) {
+        requestAnimationFrame(() => { updateActivity(); tickingRef.current = false })
+        tickingRef.current = true
+      }
+    }
+    const handleCheck = () => {
+      if (Date.now() - lastActivityRef.current >= inactivityMs) doLogout()
+    }
+    // Check often enough to honour short timeouts, but never busier than every 5s.
+    const checkEvery = Math.max(5000, Math.min(CHECK_INTERVAL_MS, Math.floor(inactivityMs / 2)))
+
+    window.addEventListener('mousedown', updateActivity)
+    window.addEventListener('keydown', updateActivity)
+    window.addEventListener('touchstart', updateActivity)
+    window.addEventListener('scroll', updateActivity)
+    window.addEventListener('mousemove', handleMove)
+    const timer = setInterval(handleCheck, checkEvery)
+
+    return () => {
+      window.removeEventListener('mousedown', updateActivity)
+      window.removeEventListener('keydown', updateActivity)
+      window.removeEventListener('touchstart', updateActivity)
+      window.removeEventListener('scroll', updateActivity)
+      window.removeEventListener('mousemove', handleMove)
+      clearInterval(timer)
+    }
+  }, [doLogout, inactivityMs])
 
   // ---- Session 80: dynamic menu from per-user permissions ----
   // A page is shown if it is not permission-controlled (dashboards) or the user has its permission.
   // When the backend sends no permission data (older API), everything behaves as before.
   const permAware = !!user?.permission_keys
   const visibleHref = useCallback((href: string) => {
+    if (!reachable(href)) return false
     if (!permAware || !user) return true
     const key = pageKeyFor(href, user)
     return key ? canOpenPage(user, key) : true
-  }, [permAware, user])
+  }, [permAware, user, reachable])
   const navItems = useMemo(() => baseNav
     .filter((item) => APP_MODE || !item.appOnly)
     .map((item) => item.children ? { ...item, children: item.children.filter((c) => (APP_MODE || !c.appOnly) && visibleHref(c.href)) } : item)
@@ -442,7 +548,7 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
                   : item.label === 'Student Management'
                     ? pathname.startsWith('/p_Xk7mN/students') || pathname.startsWith('/p_F7c2j/students') || pathname.startsWith('/p_Xk7mN/class-change') || pathname.startsWith('/p_Xk7mN/student-info')
                     : item.label === 'Internal Exam Management'
-                      ? pathname.startsWith('/p_Xk7mN/results') || pathname.startsWith('/p_Xk7mN/result-summary') || pathname.startsWith('/p_Xk7mN/transcript') || pathname.startsWith('/p_Xk7mN/exam-') || pathname.startsWith('/p_Xk7mN/admit-card') || pathname.startsWith('/p_Xk7mN/mark-entry-form') || pathname.startsWith('/p_Xk7mN/seat-plan') || pathname.startsWith('/p_Xk7mN/duty-letters') || pathname.startsWith('/p_Xk7mN/exams-groups') || pathname.startsWith('/p_Xk7mN/due-rules')
+                      ? pathname.startsWith('/p_Xk7mN/results') || pathname.startsWith('/p_Xk7mN/result-summary') || pathname.startsWith('/p_Xk7mN/transcript') || pathname.startsWith('/p_Xk7mN/exam-') || pathname.startsWith('/p_Xk7mN/admit-card') || pathname.startsWith('/p_Xk7mN/mark-entry-form') || pathname.startsWith('/p_Xk7mN/upload-result') || pathname.startsWith('/p_Xk7mN/seat-plan') || pathname.startsWith('/p_Xk7mN/duty-letters') || pathname.startsWith('/p_Xk7mN/exams-groups') || pathname.startsWith('/p_Xk7mN/due-rules')
                       : item.children.some((c) => c.href && normPath(pathname) === normPath(c.href))
               return (
                 <div key={item.label}>
@@ -465,6 +571,7 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
                         <Link
                           key={child.href}
                           href={child.href}
+                          {...(isExternal(child.href) ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
                           onClick={() => setSidebarOpen(false)}
                           className={cn(
                             'flex items-center rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
@@ -485,6 +592,7 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
               <Link
                 key={item.href}
                 href={item.href!}
+                {...(isExternal(item.href) ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
                 onClick={() => setSidebarOpen(false)}
                 className={cn(
                   'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
@@ -495,6 +603,9 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
               >
                 {item.icon}
                 {item.label}
+                {isMessagesHref(item.href) && msgUnread > 0 && (
+                  <span className="ml-auto rounded-full bg-blue-600 px-1.5 text-[11px] font-bold text-white">{msgUnread > 99 ? '99+' : msgUnread}</span>
+                )}
               </Link>
             )
           })}
@@ -519,7 +630,7 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
             className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-gray-600 hover:bg-gray-100"
           >
             <KeyRound className="h-4 w-4" />
-            Change Password
+            {role === 'student' ? 'Change Password' : 'Password & 2FA'}
           </Link>
           {!APP_MODE && (
             <Link

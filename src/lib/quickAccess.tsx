@@ -129,29 +129,44 @@ export function qaResolve(panel: PanelRole, user: User | null | undefined, defau
 
 export const QA_EMPTY_DEFAULTS: QaDefaults = { panels: {}, add_assigned: true }
 
-let dataCache: { uid: number; p: Promise<QaData> } | null = null
+// Last fetched lists (per user) — used for an instant "stale-while-revalidate" paint only. We ALWAYS
+// refetch on mount and when the app returns to the foreground, so an admin's change to the Quick Access
+// menu shows up without needing to restart the app (the mobile app's WebView never reloads the page).
+let lastQa: { uid: number; data: QaData } | null = null
 
-function loadQa(uid: number): Promise<QaData> {
-  if (dataCache?.uid === uid) return dataCache.p
-  const p = api.get<{ data: QaData }>('/quick-access')
-    .then((r) => ({ defaults: { ...QA_EMPTY_DEFAULTS, ...(r.data?.defaults || {}) }, mine: r.data?.mine || {} }))
-    .catch(() => { dataCache = null; return { defaults: QA_EMPTY_DEFAULTS, mine: {} } })
-  dataCache = { uid, p }
-  return p
+function fetchQa(uid: number): Promise<QaData> {
+  return api.get<{ data: QaData }>('/quick-access')
+    .then((r) => {
+      const d = { defaults: { ...QA_EMPTY_DEFAULTS, ...(r.data?.defaults || {}) }, mine: r.data?.mine || {} }
+      lastQa = { uid, data: d }
+      return d
+    })
+    .catch(() => (lastQa?.uid === uid ? lastQa.data : { defaults: QA_EMPTY_DEFAULTS, mine: {} }))
 }
 
-/** Drop the cached lists (after the admin edits their own). */
-export function qaInvalidate() { dataCache = null }
+/** Drop the remembered lists (after the admin edits their own). */
+export function qaInvalidate() { lastQa = null }
 
 /** Tiles for the logged-in user on this panel's dashboard; null while loading. */
 export function useQuickAccess(panel: PanelRole): QaLink[] | null {
   const { user } = useAuth()
-  const [data, setData] = useState<QaData | null>(null)
+  const [data, setData] = useState<QaData | null>(() => (lastQa && user && lastQa.uid === user.id ? lastQa.data : null))
   useEffect(() => {
     if (!user) return
     let alive = true
-    loadQa(user.id).then((d) => { if (alive) setData(d) })
-    return () => { alive = false }
+    // (the useState initializer already painted the last fetch instantly)
+    const refresh = () => { fetchQa(user.id).then((d) => { if (alive) setData(d) }) }
+    refresh() // always get the latest on mount
+    // The app is a long-lived WebView that never reloads — refetch when it/the tab regains focus.
+    const onFocus = () => refresh()
+    const onVis = () => { if (typeof document !== 'undefined' && document.visibilityState === 'visible') refresh() }
+    if (typeof window !== 'undefined') window.addEventListener('focus', onFocus)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis)
+    return () => {
+      alive = false
+      if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis)
+    }
   }, [user])
   return useMemo(() => (data && user ? qaResolve(panel, user, data.defaults, data.mine[panel] ?? null) : null), [data, user, panel])
 }

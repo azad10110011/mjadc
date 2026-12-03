@@ -78,3 +78,10 @@ img {
 .fixed-hscroll::-webkit-scrollbar-track { background: #f1f5f9; }
 .fixed-hscroll::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 7px; border: 3px solid #f1f5f9; }
 .fixed-hscroll::-webkit-scrollbar-thumb:hover { background: #64748b; }
+
+/* Session 31: chat messages + message box use the phone's own system font (Android ships a fast Noto Sans
+   Bengali with correct conjuncts) instead of the 1 MB variable serif font — typing Bangla stays smooth. */
+.chat-text {
+  font-family: system-ui, -apple-system, "Noto Sans Bengali", "Nirmala UI", Vrinda, Roboto, "Segoe UI", sans-serif;
+  font-variation-settings: normal;
+}

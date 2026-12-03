@@ -15,8 +15,10 @@ import { useExamNames, useGroupOptions } from '@/lib/catalog'
 import { api, UPLOAD_BASE } from '@/lib/api'
 import { photoUrl } from '@/lib/photo'
 import { Printer, ShieldCheck } from 'lucide-react'
-import { DEFAULT_TRANSCRIPT_CONFIG, infoRows, useTranscriptConfig, type TranscriptConfig } from './transcriptConfig'
+import { DEFAULT_TRANSCRIPT_CONFIG, elementVars, infoRows, useTranscriptConfig, type TranscriptConfig } from './transcriptConfig'
 import { TranscriptSettings } from './TranscriptSettings'
+import { DocDesignPanel } from '@/components/docdesign/DocDesignPanel'
+import { DocDesign, DOC_DESIGN_DEFAULTS, docDesignVars } from '@/lib/docDesign'
 
 /** A part mark: number, 'A' = absent in that part, null = subject has no such part. */
 const ALL_GROUPS = [{ value: '', label: 'All Groups' }]
@@ -66,6 +68,7 @@ export interface TranscriptData {
   position?: number | null
   exam_id?: number
   verify_token?: string
+  verify_code?: string
   verify_enabled?: boolean
 }
 
@@ -102,12 +105,12 @@ function formatDate(dateStr: string | null): string {
 }
 
 export function transcriptVerifyUrl(t: TranscriptData): string | null {
-  if (typeof window === 'undefined' || !t.exam_id || !t.verify_token) return null
-  const q = new URLSearchParams({ id: t.student_id, exam: String(t.exam_id), t: t.verify_token })
+  // Session 134: the QR now carries an OPAQUE code, never the student id, so the link reveals nothing.
+  if (typeof window === 'undefined' || !t.verify_code) return null
   // Printed QR codes must always point at the public website (never localhost / a non-www alias),
   // so the address comes from NEXT_PUBLIC_SITE_URL in production builds.
   const site = (process.env.NEXT_PUBLIC_SITE_URL || window.location.origin).replace(/\/+$/, '')
-  return `${site}/verify/transcript/?${q.toString()}`
+  return `${site}/verify/?c=${encodeURIComponent(t.verify_code)}`
 }
 
 /** College logo from public settings (works for every panel), fallback /logo.png. */
@@ -145,6 +148,7 @@ export function TranscriptGenerator({ role, title }: Props) {
   const [holdNote, setHoldNote] = useState('')
   const logoSrc = useCollegeLogo()
   const [config, reloadConfig] = useTranscriptConfig()
+  const [design, setDesign] = useState<DocDesign>(DOC_DESIGN_DEFAULTS.transcript)
 
   const years = Array.from({ length: 25 }, (_, i) => ({ value: String(2026 + i), label: String(2026 + i) }))
   const examOptions = cls ? EXAM_NAMES[cls]?.map((e) => ({ value: e, label: e })) : []
@@ -228,7 +232,10 @@ export function TranscriptGenerator({ role, title }: Props) {
       </Card>
 
       {role === 'admin' && (
-        <TranscriptSettings config={config} logoSrc={logoSrc} sample={transcripts[0]} onSaved={reloadConfig} />
+        <>
+          <DocDesignPanel type="transcript" value={design} onChange={setDesign} />
+          <TranscriptSettings config={config} logoSrc={logoSrc} sample={transcripts[0]} onSaved={reloadConfig} />
+        </>
       )}
 
       {transcripts.length > 0 && (
@@ -239,11 +246,12 @@ export function TranscriptGenerator({ role, title }: Props) {
                 {t.name} ({t.student_id}) — online verify:{' '}
                 <b className={t.verify_enabled ? 'on' : 'off'}>{t.verify_enabled ? 'ON' : 'OFF'}</b>
               </div>
-              <TranscriptSheet t={t} logoSrc={logoSrc} qr={qrCodes[t.student_id]} config={config} />
+              <TranscriptSheet t={t} logoSrc={logoSrc} qr={qrCodes[t.student_id]} config={config} design={design} />
             </div>
           ))}
         </div>
       )}
+      <style jsx global>{`@media print { @page { size: A4 ${design.orientation}; margin: 0; } }`}</style>
 
       <style jsx>{`
         .ts-container {
@@ -278,7 +286,7 @@ export function TranscriptGenerator({ role, title }: Props) {
 }
 
 /** One A4 transcript sheet. Also reused by the public verify page (without QR). */
-export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CONFIG }: { t: TranscriptData; logoSrc: string; qr?: string; config?: TranscriptConfig }) {
+export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CONFIG, design = DOC_DESIGN_DEFAULTS.transcript }: { t: TranscriptData; logoSrc: string; qr?: string; config?: TranscriptConfig; design?: DocDesign }) {
   const show = config.show
   if (!show.qr) qr = undefined
   const mainSubjects = t.subjects.filter((s) => !s.is_optional)
@@ -291,17 +299,17 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
   const info = infoRows(t, config) // admin-chosen fields, in order (Session 84)
 
   return (
-    <div className="sheet">
+    <div className="sheet" data-orient={design.orientation} style={{ ...docDesignVars(design), ...elementVars(config.styles) } as React.CSSProperties}>
       <div className="frame">
-        {logoSrc && config.watermark.opacity > 0 && (
+        {logoSrc && design.watermark_opacity > 0 && (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={logoSrc} alt="" aria-hidden className="watermark"
-            style={{ opacity: config.watermark.opacity, width: `${config.watermark.size}%`, left: `${config.watermark.x}%`, top: `${config.watermark.y}%`, transform: 'translate(-50%, -50%)' }} />
+            style={{ opacity: design.watermark_opacity / 100, width: `${config.watermark.size}%`, left: `${config.watermark.x}%`, top: `${config.watermark.y}%`, transform: 'translate(-50%, -50%)' }} />
         )}
 
         <div className="head">
           {qr && (
-            <div className="qr-box">
+            <div className="qr-box" data-el="qr">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={qr} alt="Verify QR" className="qr" />
               <span className="qr-cap">Scan to Verify</span>
@@ -310,20 +318,20 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
           <div className="logo-row">
             {logoSrc && (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={logoSrc} alt="Logo" className="logo" />
+              <img src={logoSrc} alt="Logo" className="logo" data-el="logo" />
             )}
             <div>
-              <h2 className="college">{COLLEGE_NAME}</h2>
-              <p className="address">{COLLEGE_ADDRESS}</p>
+              <h2 className="college" data-el="college">{COLLEGE_NAME}</h2>
+              <p className="address" data-el="address">{COLLEGE_ADDRESS}</p>
             </div>
           </div>
-          <p className="pill">ACADEMIC TRANSCRIPT</p>
-          <p className="exam">{t.exam_name} Examination {t.year}</p>
+          <p className="pill" data-el="pill">ACADEMIC TRANSCRIPT</p>
+          <p className="exam" data-el="exam">{t.exam_name} Examination {t.year}</p>
         </div>
 
         <div className="body">
           {show.photo && (
-            <div className="photo-box">
+            <div className="photo-box" data-el="photo">
               {t.photo_path ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={photoUrl(t.photo_path)} alt={t.name} className="photo" />
@@ -332,17 +340,21 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
               )}
             </div>
           )}
-          <div className="info">
-            {info.map(([label, value]) => (
-              <div key={label} className="info-item">
-                <span className="label">{label}</span>
+          <div className="info" data-el="info">
+            {info.map(([label, value, fkey]) => {
+              const pos = config.fieldPos?.[fkey]
+              return (
+              <div key={fkey} className="info-item" data-el={`f:${fkey}`}
+                style={pos ? { translate: `${pos.dx}px ${pos.dy}px` } : undefined}>
+                <span className="label" data-el="label">{label}</span>
                 <span className="colon">:</span>
-                <span className="value">{value}</span>
+                <span className="value" data-el="value">{value}</span>
               </div>
-            ))}
+              )
+            })}
           </div>
           {show.grading && (
-          <table className="scale">
+          <table className="scale" data-el="scale">
             <thead>
               <tr><th colSpan={3}>Grading System</th></tr>
               <tr><th>Marks</th><th>Grade</th><th>Point</th></tr>
@@ -357,15 +369,15 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
         </div>
 
         {show.summary && (
-          <div className="summary">
+          <div className="summary" data-el="chip">
             <div className="chip main"><span>GPA</span><b>{t.overall_gpa.toFixed(2)}</b></div>
             <div className="chip main"><span>Letter Grade</span><b>{t.overall_grade}</b></div>
             {show.position && <div className="chip"><span>Position</span><b>{t.position ?? '–'}</b></div>}
           </div>
         )}
 
-        <table className="marks">
-          <thead>
+        <table className="marks" data-el="marks">
+          <thead data-el="thead">
             <tr>
               <th className="c-sl" rowSpan={2}>SL</th>
               <th className="c-code" rowSpan={2}>Code</th>
@@ -383,7 +395,7 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
               <th className="c-p">Total</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody data-el="tbody">
             {mainSubjects.map((s, i) => (
               <tr key={i}>
                 <td className="tc">{i + 1}</td>
@@ -393,10 +405,10 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
                 <td className="tc b">{s.grade}</td>
                 <td className="tc">{s.gpa.toFixed(2)}</td>
                 {i === 0 && (
-                  <td className="tc big" rowSpan={mainSubjects.length}>{t.gpa_without_optional.toFixed(2)}</td>
+                  <td className="tc big" data-el="gpa" rowSpan={mainSubjects.length}>{t.gpa_without_optional.toFixed(2)}</td>
                 )}
                 {i === 0 && (
-                  <td className="tc big" rowSpan={mainSubjects.length + (hasOptional ? optionalSubjects.length + 1 : 0)}>
+                  <td className="tc big" data-el="gpa" rowSpan={mainSubjects.length + (hasOptional ? optionalSubjects.length + 1 : 0)}>
                     {t.overall_gpa.toFixed(2)}
                   </td>
                 )}
@@ -430,7 +442,7 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
         </table>
 
         <div className="lower">
-          <div className="pub">
+          <div className="pub" data-el="pub">
             <p><b>Date of Publication of Result:</b> {formatDate(t.published_at)}</p>
             {qr && (
               <p className="verify-note">
@@ -441,7 +453,7 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
           </div>
         </div>
 
-        <div className="signs">
+        <div className="signs" data-el="signs">
           <div className="sign"><div className="line" />Controller of Examinations</div>
           <div className="sign"><div className="line" />Principal</div>
         </div>
@@ -449,24 +461,27 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
 
       <style jsx>{`
         .sheet {
-          background: #fff;
+          background: var(--doc-bg, #fff);
           padding: 9mm;
           box-shadow: 0 1px 6px rgba(15, 23, 42, 0.15);
-          font-family: 'Times New Roman', Times, serif;
-          color: #0f172a;
+          font-family: var(--doc-font, 'Times New Roman', Times, serif);
+          color: var(--doc-text, #0f172a);
+          max-width: 210mm;
         }
+        .sheet[data-orient='landscape'] { max-width: 297mm; }
         .frame {
           position: relative;
           min-height: 277mm;
           display: flex;
           flex-direction: column;
-          border: 2px solid #1e3a8a;
+          border: 2px solid var(--doc-accent, #1e3a8a);
           border-radius: 12px;
-          outline: 1px solid #93c5fd;
+          outline: 1px solid color-mix(in srgb, var(--doc-accent, #1e3a8a) 40%, white);
           outline-offset: -6px;
           overflow: hidden;
           padding: 0 22px 18px;
         }
+        .sheet[data-orient='landscape'] .frame { min-height: 180mm; }
         .watermark {
           position: absolute;
           top: 50%;
@@ -482,41 +497,41 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
           text-align: center;
           margin: 0 -22px 14px;
           padding: 16px 16px 12px;
-          background: linear-gradient(180deg, #dbeafe 0%, #eff6ff 100%);
-          border-bottom: 2px solid #1e3a8a;
+          background: linear-gradient(180deg, color-mix(in srgb, var(--doc-accent) 15%, white) 0%, color-mix(in srgb, var(--doc-accent) 7%, white) 100%);
+          border-bottom: 2px solid var(--doc-accent);
         }
         .logo-row { display: flex; align-items: center; justify-content: center; gap: 14px; }
-        .logo { height: 70px; width: 70px; object-fit: contain; }
-        .college { font-size: 25px; font-weight: bold; margin: 0; color: #1e3a8a; letter-spacing: 0.5px; }
-        .address { font-size: 13.5px; margin: 2px 0 0; }
+        .logo { height: var(--ts-logo-size, 70px); width: var(--ts-logo-size, 70px); object-fit: contain; }
+        .college { font-size: var(--ts-college-fs, 25px); font-weight: var(--ts-college-fw, 700); margin: 0; color: var(--ts-college-c, var(--doc-accent)); letter-spacing: 0.5px; }
+        .address { font-size: var(--ts-address-fs, 13.5px); font-weight: var(--ts-address-fw, 400); color: var(--ts-address-c, inherit); margin: 2px 0 0; }
         .pill {
           display: inline-block;
           margin: 10px 0 0;
-          background: #1e3a8a;
-          color: #fff;
-          font-size: 14px;
-          font-weight: 700;
+          background: var(--ts-pill-bg, var(--doc-accent));
+          color: var(--ts-pill-c, var(--doc-accent-text));
+          font-size: var(--ts-pill-fs, 14px);
+          font-weight: var(--ts-pill-fw, 700);
           letter-spacing: 3px;
           padding: 3px 22px;
           border-radius: 999px;
         }
         .exam {
           margin: 7px 0 0;
-          font-size: 14px;
-          font-weight: 700;
-          color: #b91c1c;
+          font-size: var(--ts-exam-fs, 14px);
+          font-weight: var(--ts-exam-fw, 700);
+          color: var(--ts-exam-c, var(--doc-title));
           text-transform: uppercase;
           letter-spacing: 0.8px;
         }
         .body { display: flex; gap: 16px; align-items: flex-start; }
         .photo-box { flex-shrink: 0; }
         .photo {
-          width: 84px;
-          height: 104px;
+          width: var(--ts-photo-size, 84px);
+          height: calc(var(--ts-photo-size, 84px) * 1.238);
           object-fit: cover;
-          border: 2px solid #1e3a8a;
+          border: 2px solid var(--doc-accent);
           border-radius: 6px;
-          background: #fff;
+          background: var(--doc-bg);
         }
         .placeholder { display: flex; align-items: center; justify-content: center; font-size: 11px; color: #64748b; background: #f1f5f9; }
         .info {
@@ -525,11 +540,13 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
           grid-template-columns: 1fr 1fr;
           gap: 3px 14px;
           font-size: 13px;
+          align-items: baseline;
         }
         .info-item { display: flex; gap: 4px; min-width: 0; }
-        .label { font-weight: 700; color: #1e3a8a; white-space: nowrap; }
-        .colon { color: #1e3a8a; }
-        .value { overflow-wrap: anywhere; }
+        .label { font-size: var(--ts-label-fs, 13px); font-weight: var(--ts-label-fw, 700); color: var(--ts-label-c, var(--doc-accent)); white-space: nowrap; }
+        .colon { font-size: var(--ts-label-fs, 13px); }
+        .colon { color: var(--doc-accent); }
+        .value { overflow-wrap: anywhere; font-size: var(--ts-value-fs, 13px); font-weight: var(--ts-value-fw, 400); color: var(--ts-value-c, inherit); }
         .head { position: relative; }
         .qr-box {
           position: absolute;
@@ -537,32 +554,35 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
           top: 50%;
           transform: translateY(-50%);
           text-align: center;
-          background: #fff;
-          border: 1px solid #93c5fd;
+          background: var(--doc-bg);
+          border: 1px solid color-mix(in srgb, var(--doc-accent) 40%, white);
           border-radius: 8px;
           padding: 4px 4px 2px;
         }
-        .qr { width: 78px; height: 78px; display: block; }
-        .qr-cap { display: block; font-size: 9.5px; font-weight: 700; color: #1e3a8a; margin-top: 2px; letter-spacing: 0.3px; }
+        .qr { width: var(--ts-qr-size, 78px); height: var(--ts-qr-size, 78px); display: block; }
+        .qr-cap { display: block; font-size: 9.5px; font-weight: 700; color: var(--doc-accent); margin-top: 2px; letter-spacing: 0.3px; }
         .summary { display: flex; justify-content: center; gap: 8px; margin: 12px 0 10px; }
         .chip {
           display: inline-flex;
           align-items: baseline;
           gap: 7px;
-          border: 1px solid #93c5fd;
-          background: #eff6ff;
+          border: 1px solid color-mix(in srgb, var(--doc-accent) 40%, white);
+          background: color-mix(in srgb, var(--doc-accent) 7%, white);
           border-radius: 999px;
           padding: 3px 14px;
         }
-        .chip span { font-size: 11px; color: #1e3a8a; font-weight: 600; text-transform: uppercase; letter-spacing: 0.3px; }
-        .chip b { font-size: 15px; color: #0f172a; }
-        .chip.main { background: #1e3a8a; border-color: #1e3a8a; }
-        .chip.main span, .chip.main b { color: #fff; }
-        .marks { width: 100%; border-collapse: collapse; font-size: 13px; background: rgba(255, 255, 255, 0.3); }
-        .marks th, .marks td { border: 1px solid #94a3b8; padding: 5px 5px; vertical-align: middle; }
-        .marks th { background: #1e3a8a; color: #fff; font-weight: bold; text-align: center; font-size: 12px; line-height: 1.15; }
-        .marks .sub-head th { background: #1e40af; font-size: 11.5px; padding: 3px 4px; }
-        .marks tbody tr:nth-child(even) { background: rgba(219, 234, 254, 0.45); }
+        .chip span { font-size: 11px; color: var(--doc-accent); font-weight: 600; text-transform: uppercase; letter-spacing: 0.3px; }
+        .chip b { font-size: var(--ts-chip-fs, 15px); color: var(--doc-text); }
+        .chip span { font-size: calc(var(--ts-chip-fs, 15px) * 0.733); }
+        .chip.main { background: var(--doc-accent); border-color: var(--doc-accent); }
+        .chip.main span, .chip.main b { color: var(--doc-accent-text); }
+        .marks { width: 100%; border-collapse: collapse; font-size: var(--ts-tbody-fs, 13px); background: color-mix(in srgb, var(--doc-bg) 70%, transparent); }
+        .marks th, .marks td { border: 1px solid var(--doc-border); padding: 5px 5px; vertical-align: middle; }
+        .marks th { background: var(--ts-thead-bg, var(--doc-accent)); color: var(--ts-thead-c, var(--doc-accent-text)); font-weight: var(--ts-thead-fw, 700); text-align: center; font-size: var(--ts-thead-fs, 12px); line-height: 1.15; }
+        .marks tbody td { color: var(--ts-tbody-c, inherit); }
+        .marks tbody td.sub { font-weight: var(--ts-tbody-fw, 600); }
+        .marks .sub-head th { background: color-mix(in srgb, var(--ts-thead-bg, var(--doc-accent)) 88%, white); font-size: calc(var(--ts-thead-fs, 12px) * 0.96); padding: 3px 4px; }
+        .marks tbody tr:nth-child(even) { background: color-mix(in srgb, var(--doc-accent) 10%, white); }
         .c-sl { width: 32px; }
         .c-code { width: 46px; }
         .c-p { width: 44px; }
@@ -571,22 +591,37 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
         .tc { text-align: center; }
         .b { font-weight: 700; }
         .sub { font-weight: 600; }
-        .big { font-weight: 700; font-size: 16px; color: #1e3a8a; background: #fff; }
+        .marks tbody td.big { font-weight: var(--ts-gpa-fw, 700); font-size: var(--ts-gpa-fs, 16px); color: var(--ts-gpa-c, var(--doc-accent)); background: var(--doc-bg); }
         .empty { color: #64748b; padding: 14px; font-style: italic; }
-        .opt-label td { font-weight: 700; color: #1e3a8a; background: #dbeafe !important; padding-left: 9px; }
-        .gp2 { padding: 0 !important; background: #fff; }
-        .gp2-l { font-size: 10.5px; border-bottom: 1px solid #94a3b8; padding: 2px 4px; color: #1e3a8a; font-weight: 600; }
+        .opt-label td { font-weight: 700; color: var(--doc-accent); background: color-mix(in srgb, var(--doc-accent) 15%, white) !important; padding-left: 9px; }
+        .gp2 { padding: 0 !important; background: var(--doc-bg); }
+        .gp2-l { font-size: 10.5px; border-bottom: 1px solid var(--doc-border); padding: 2px 4px; color: var(--doc-accent); font-weight: 600; }
         .gp2-v { padding: 3px 4px; font-weight: 700; }
-        .lower { display: flex; justify-content: space-between; gap: 20px; margin-top: 16px; font-size: 13px; }
+        .lower { display: flex; justify-content: space-between; gap: 20px; margin-top: 16px; font-size: var(--ts-pub-fs, 13px); color: var(--ts-pub-c, inherit); }
+        .pub { font-weight: var(--ts-pub-fw, 400); }
         .pub p { margin: 0 0 6px; }
-        .verify-note { font-size: 11.5px; color: #475569; font-style: italic; max-width: 330px; }
-        .scale { flex-shrink: 0; border-collapse: collapse; font-size: 10.5px; background: #fff; }
-        .scale th, .scale td { border: 1px solid #94a3b8; padding: 0 6px; text-align: center; line-height: 1.3; }
-        .scale thead tr:first-child th { background: #1e3a8a; color: #fff; letter-spacing: 0.5px; }
-        .scale thead tr:nth-child(2) th { background: #dbeafe; color: #1e3a8a; }
-        .signs { margin-top: auto; padding-top: 48px; display: flex; justify-content: space-between; font-size: 13.5px; font-weight: 600; }
+        .verify-note { font-size: calc(var(--ts-pub-fs, 13px) * 0.885); color: #475569; font-style: italic; max-width: 330px; }
+        .scale { flex-shrink: 0; border-collapse: collapse; font-size: var(--ts-scale-fs, 10.5px); background: var(--doc-bg); }
+        .scale th, .scale td { border: 1px solid var(--doc-border); padding: 0 6px; text-align: center; line-height: 1.3; }
+        .scale thead tr:first-child th { background: var(--doc-accent); color: var(--doc-accent-text); letter-spacing: 0.5px; }
+        .scale thead tr:nth-child(2) th { background: color-mix(in srgb, var(--doc-accent) 15%, white); color: var(--doc-accent); }
+        .signs { margin-top: auto; padding-top: 48px; display: flex; justify-content: space-between; font-size: var(--ts-signs-fs, 13.5px); font-weight: var(--ts-signs-fw, 600); color: var(--ts-signs-c, inherit); }
         .sign { text-align: center; }
         .line { width: 190px; border-top: 1px solid #0f172a; margin-bottom: 4px; }
+        /* Session 33b: parts dragged in Transcript Settings (CSS translate keeps the rest of the layout in place) */
+        .college { translate: var(--ts-college-dx, 0px) var(--ts-college-dy, 0px); }
+        .address { translate: var(--ts-address-dx, 0px) var(--ts-address-dy, 0px); }
+        .logo { translate: var(--ts-logo-dx, 0px) var(--ts-logo-dy, 0px); }
+        .pill { translate: var(--ts-pill-dx, 0px) var(--ts-pill-dy, 0px); }
+        .exam { translate: var(--ts-exam-dx, 0px) var(--ts-exam-dy, 0px); }
+        .qr-box { translate: var(--ts-qr-dx, 0px) var(--ts-qr-dy, 0px); }
+        .photo-box { translate: var(--ts-photo-dx, 0px) var(--ts-photo-dy, 0px); }
+        .info { translate: var(--ts-info-dx, 0px) var(--ts-info-dy, 0px); }
+        .scale { translate: var(--ts-scale-dx, 0px) var(--ts-scale-dy, 0px); }
+        .summary { translate: var(--ts-chip-dx, 0px) var(--ts-chip-dy, 0px); }
+        .marks { translate: var(--ts-marks-dx, 0px) var(--ts-marks-dy, 0px); }
+        .pub { translate: var(--ts-pub-dx, 0px) var(--ts-pub-dy, 0px); }
+        .signs { translate: var(--ts-signs-dx, 0px) var(--ts-signs-dy, 0px); }
         @media print {
           .sheet { box-shadow: none; padding: 10mm; }
           /* 297mm page - 20mm padding - 2x2px border, with slack so it never spills a blank page */

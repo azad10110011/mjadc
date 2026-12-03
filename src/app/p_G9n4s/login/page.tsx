@@ -7,6 +7,7 @@ import { LogIn } from 'lucide-react'
 import { Button, Input, Card, CardContent } from '@/components/ui'
 import { PageContainer } from '@/components/ui/PageContainer'
 import { useAuth } from '@/contexts/AuthContext'
+import AppDownloads from '@/components/AppDownloads'
 
 export default function StudentLoginPage() {
   const router = useRouter()
@@ -35,7 +36,7 @@ export default function StudentLoginPage() {
   }
 
   return (
-    <PageContainer className="flex min-h-[60vh] max-w-md items-center">
+    <PageContainer className="flex min-h-[60vh] max-w-md flex-col justify-center">
       <Card className="w-full">
         <CardContent className="space-y-6 pt-6">
           <div className="text-center">
@@ -76,6 +77,9 @@ export default function StudentLoginPage() {
 
         </CardContent>
       </Card>
+      <div className="w-full">
+        <AppDownloads audience="student" heading="Get the MJADC Student app" />
+      </div>
     </PageContainer>
   )
 }

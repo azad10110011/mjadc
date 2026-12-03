@@ -48,14 +48,25 @@ export default function TeacherUpdateResultPage() {
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loaded, setLoaded] = useState(false)
-  const [availableSubjects, setAvailableSubjects] = useState<string[]>([])
+  const [availableSubjects, setAvailableSubjects] = useState<{ key: string; label: string; subject_id: number; subject_name: string; paper_name: string | null }[]>([])
   const [partConfigs, setPartConfigs] = useState<SubjectPart[]>([])
 
+  // Session 140: show only subjects the admin configured for THIS exam (and assigned to the teacher),
+  // not every subject the teacher is assigned. Same source as the Upload Result page.
   useEffect(() => {
-    api.get<{ status: number; data: string[] }>('/teacher/subjects')
-      .then((res) => setAvailableSubjects(res.data || []))
-      .catch(() => {})
-  }, [])
+    let active = true
+    if (!year || !cls || !examName) {
+      return () => { active = false }
+    }
+    api.get<{ data: { subjects: Array<{ key: string; label: string; subject_id: number; subject_name: string; paper_name: string | null }> } }>(
+      `/teacher/results/exam-subjects?year=${year}&class=${encodeURIComponent(cls)}&exam_name=${encodeURIComponent(examName)}`
+    ).then((res) => {
+      if (active) { setAvailableSubjects(res.data?.subjects || []); setSubject(''); setLoaded(false); setStudents([]) }
+    }).catch(() => {
+      if (active) { setAvailableSubjects([]); setSubject('') }
+    })
+    return () => { active = false }
+  }, [year, cls, examName])
 
   const years = Array.from({ length: 25 }, (_, i) => ({ value: String(2026 + i), label: String(2026 + i) }))
   const examOptions = cls ? EXAM_NAMES[cls]?.map((e) => ({ value: e, label: e })) : []
@@ -81,9 +92,11 @@ export default function TeacherUpdateResultPage() {
 
   const handleLoad = async () => {
     if (!year || !cls || !examName || !subject) return
+    const selected = availableSubjects.find((item) => item.key === subject)
+    if (!selected) return
     setLoading(true)
     try {
-      const res: any = await api.get(`/teacher/results/load-students?year=${year}&class=${cls}&exam_name=${encodeURIComponent(examName)}&subject=${encodeURIComponent(subject)}`)
+      const res: any = await api.get(`/teacher/results/load-students?year=${year}&class=${encodeURIComponent(cls)}&exam_name=${encodeURIComponent(examName)}&subject=${encodeURIComponent(selected.subject_name)}&subject_id=${selected.subject_id}&paper_name=${encodeURIComponent(selected.paper_name || '')}`)
       const configs: SubjectPart[] = res.data?.part_configs || []
       setPartConfigs(configs)
       const data = res.data?.students || []
@@ -149,37 +162,45 @@ export default function TeacherUpdateResultPage() {
       { key: 'total', label: 'Total' },
       { key: 'grade', label: 'Grade' },
       { key: 'gpa', label: 'Grade Point' },
+      { key: 'remarks', label: 'Remarks' },
     )
     return cols
   }
 
   const getExportData = () => students.map((s) => {
+    // Session 143: show absent students (admin-absent / fully absent) as "Absent" in the download.
+    const adminAbsent = !!s.admin_absent
+    const subjAbsent = s.grade === 'Absent'
+    const absent = adminAbsent || subjAbsent
     const row: any = {
       sl: s.sl,
       student_id: s.student_id,
       name: s.name,
-      total: s.total,
-      grade: s.grade,
-      gpa: s.gpa,
+      total: absent ? 'Absent' : s.total,
+      grade: absent ? 'Absent' : s.grade,
+      gpa: absent ? 'Absent' : Number(s.gpa).toFixed(2),
+      remarks: adminAbsent ? 'Absent (admin)' : subjAbsent ? 'Absent' : '',
     }
     partConfigs.forEach((p) => {
-      row[p.part_name] = s.partsData?.[p.part_name] ?? 0
+      row[p.part_name] = adminAbsent || s.absentIn?.includes(p.part_name) ? 'A' : (s.partsData?.[p.part_name] ?? 0)
     })
     return row
   })
 
+  const subjectName = () => availableSubjects.find((s) => s.key === subject)?.subject_name || subject
+
   const handleDownloadExcel = () => {
     const cols = getExportColumns()
     const data = getExportData()
-    const filename = `marks_${cls}_${examName}_${subject}_${year}`
+    const filename = `marks_${cls}_${examName}_${subjectName()}_${year}`
     exportToExcel(data, cols, filename)
   }
 
   const handleDownloadPDF = () => {
     const cols = getExportColumns()
     const data = getExportData()
-    const title = `Mark Sheet - ${examName} ${cls} ${year} - ${subject}`
-    const filename = `marks_${cls}_${examName}_${subject}_${year}`
+    const title = `Mark Sheet - ${examName} ${cls} ${year} - ${subjectName()}`
+    const filename = `marks_${cls}_${examName}_${subjectName()}_${year}`
     exportToPDF(data, cols, title, filename)
   }
 
@@ -275,8 +296,8 @@ export default function TeacherUpdateResultPage() {
       {dueNote && <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{dueNote}</p>}
       <Card className="mb-6">
         <CardContent className="space-y-4 pt-6">
-          {availableSubjects.length === 0 && (
-            <p className="text-xs text-amber-600">No subjects assigned. Contact admin to assign subjects.</p>
+          {examName && availableSubjects.length === 0 && (
+            <p className="text-xs text-amber-600">No subjects configured for this exam that are assigned to you. Ask an admin to configure Exam Paper Selection.</p>
           )}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Select label="Year" options={years} value={year} onChange={(e) => setYear(e.target.value)} />
@@ -284,8 +305,8 @@ export default function TeacherUpdateResultPage() {
               value={cls} onChange={(e) => { setCls(e.target.value); setExamName('') }} placeholder="Select Class" />
             <Select label="Exam Name" options={examOptions} value={examName}
               onChange={(e) => setExamName(e.target.value)} placeholder={cls ? 'Select Exam' : 'Select class first'} disabled={!cls} />
-            <Select label="Subject" options={availableSubjects.map((s) => ({ value: s, label: s }))} value={subject}
-              onChange={(e) => setSubject(e.target.value)} placeholder={availableSubjects.length === 0 ? 'No subjects' : 'Select Subject'} disabled={availableSubjects.length === 0} />
+            <Select label="Subject" options={availableSubjects.map((s) => ({ value: s.key, label: s.label }))} value={subject}
+              onChange={(e) => setSubject(e.target.value)} placeholder={!examName ? 'Select exam first' : availableSubjects.length === 0 ? 'No configured subjects' : 'Select Subject'} disabled={availableSubjects.length === 0} />
           </div>
           <Button onClick={handleLoad} disabled={!year || !cls || !examName || !subject || loading}>
             {loading ? 'Loading...' : 'Load Saved Results'}
@@ -305,9 +326,11 @@ export default function TeacherUpdateResultPage() {
                   </Button>
                   <Button variant="secondary" onClick={async () => {
                     if (!year || !cls || !examName || !subject) return
+                    const selected = availableSubjects.find((item) => item.key === subject)
+                    if (!selected) { alert('Choose an exam-configured subject first.'); return }
                     if (!confirm('Submit all draft results to Exam Controller for approval? You cannot edit after submission.')) return
                     try {
-                      await api.post('/teacher/results/submit', { year, class: cls, exam_name: examName, subject })
+                      await api.post('/teacher/results/submit', { year, class: cls, exam_name: examName, subject: selected.subject_name })
                       alert('Results submitted for approval')
                       handleLoad()
                     } catch (e: any) { alert(e.message) }

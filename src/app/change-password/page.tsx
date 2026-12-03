@@ -8,6 +8,7 @@ import { ROLE_HOME, type PanelRole } from '@/components/layout/PanelLayout'
 import { api } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import { APP_LOGIN, APP_MODE } from '@/lib/appMode'
+import { MyTwoFactorCard } from '@/components/auth/MyTwoFactorCard'
 
 function getRoleFromToken(): PanelRole | null {
   if (typeof window === 'undefined') return null
@@ -76,8 +77,8 @@ export default function ChangePasswordPage() {
   }
 
   return (
-    <PanelLayout role={role} title="Change Password">
-      <div className="mx-auto max-w-md">
+    <PanelLayout role={role} title={role === 'student' ? 'Change Password' : 'Password & 2FA'}>
+      <div className="mx-auto max-w-md space-y-4">
         <Card>
           <CardContent className="space-y-4 pt-6">
             <h3 className="font-semibold text-gray-900">Change Your Password</h3>
@@ -97,6 +98,8 @@ export default function ChangePasswordPage() {
             </Button>
           </CardContent>
         </Card>
+        {/* Session 147: Google Authenticator 2FA for every non-student account */}
+        {role !== 'student' && !mustChange && <MyTwoFactorCard />}
       </div>
     </PanelLayout>
   )

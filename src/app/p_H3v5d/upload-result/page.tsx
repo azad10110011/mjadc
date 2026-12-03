@@ -56,7 +56,7 @@ export default function ExamControllerUploadResultPage() {
 
     api
       .get<{ status: number; data: { subjects: ExamSubjectItem[] } }>(
-        `/teacher/results/exam-subjects?year=${year}&class=${encodeURIComponent(cls)}&exam_name=${encodeURIComponent(examName)}`,
+        `/teacher/results/exam-subjects?year=${year}&class=${encodeURIComponent(cls)}&exam_name=${encodeURIComponent(examName)}&as_ec=1`,
       )
       .then((res) => {
         if (active) setAvailableSubjects(res.data?.subjects || []);
@@ -122,6 +122,7 @@ export default function ExamControllerUploadResultPage() {
         subject: selected.subject_name,
         subject_id: String(selected.subject_id),
         paper_name: selected.paper_name || "",
+        as_ec: "1",
       });
       const res: any = await api.get(
         `/teacher/results/load-students?${params}`,
@@ -197,6 +198,7 @@ export default function ExamControllerUploadResultPage() {
         paper_name: selected.paper_name,
         status: "draft",
         marks,
+        as_ec: 1,
       });
       alert("Results uploaded successfully");
       handleLoad();
@@ -221,23 +223,29 @@ export default function ExamControllerUploadResultPage() {
       { key: "total", label: "Total" },
       { key: "grade", label: "Grade" },
       { key: "gpa", label: "GPA" },
+      { key: "remarks", label: "Remarks" },
     );
     return cols;
   };
 
   const getExportData = () =>
     students.map((s) => {
+      // Session 143: absent students show "Absent" (not blank/0) in the download, with a Remarks column.
+      const adminAbsent = !!s.admin_absent;
+      const subjAbsent = s.grade === "Absent";
+      const absent = adminAbsent || subjAbsent;
       const row: any = {
         sl: s.sl,
         student_id: s.student_id,
         name: s.name,
         student_group: s.student_group || "",
-        total: s.total,
-        grade: s.grade,
-        gpa: s.gpa,
+        total: absent ? "Absent" : s.total,
+        grade: absent ? "Absent" : s.grade,
+        gpa: absent ? "Absent" : Number(s.gpa).toFixed(2),
+        remarks: adminAbsent ? "Absent (admin)" : subjAbsent ? "Absent" : "",
       };
       partConfigs.forEach((p) => {
-        row[p.part_name] = s.partsData?.[p.part_name] ?? 0;
+        row[p.part_name] = adminAbsent || s.absentIn?.includes(p.part_name) ? "A" : (s.partsData?.[p.part_name] ?? 0);
       });
       return row;
     });

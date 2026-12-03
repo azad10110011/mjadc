@@ -194,17 +194,19 @@ export function cardHtml(
   return `<div style="position:relative;${size};background:${tpl.background || '#fff'};overflow:hidden;border:0.2mm solid #e5e7eb">${els}</div>`
 }
 
-// Full printable document for many people (QR data URLs keyed by person id).
+// Full printable document for many people (QR data URLs keyed by person id). `tpl` may be a single
+// template, or a function that returns each person's own template (so per-person designs print together).
 export function buildPrintDoc(
   title: string,
-  tpl: CardTemplate,
+  tpl: CardTemplate | ((p: Person) => CardTemplate),
   people: Person[],
   audience: string,
   assets: CardAssets,
   qrByPersonId: Record<string, string>,
 ): string {
+  const pick = typeof tpl === 'function' ? tpl : () => tpl
   const cards = people
-    .map((p) => cardHtml(tpl, p, audience, assets, String(qrByPersonId[String(p.id)] || ''), 'print', 1))
+    .map((p) => cardHtml(pick(p), p, audience, assets, String(qrByPersonId[String(p.id)] || ''), 'print', 1))
     .join('\n')
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
 <style>
@@ -225,6 +227,7 @@ export function buildPrintDoc(
 </body></html>`
 }
 
-export function verifyUrlFor(site: string, audience: string, id: number, token: string): string {
-  return `${site.replace(/\/+$/, '')}/verify/id/?type=${audience}&id=${id}&t=${encodeURIComponent(token)}`
+// Session 134: the QR carries an OPAQUE code, never the id — the link reveals nothing and can't be enumerated.
+export function verifyUrlForCode(site: string, code: string): string {
+  return `${site.replace(/\/+$/, '')}/verify/?c=${encodeURIComponent(code)}`
 }

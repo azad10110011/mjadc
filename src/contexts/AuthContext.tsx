@@ -1,9 +1,11 @@
 'use client'
 
-import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react'
 import type { User, UserRole } from '@/types'
 import { api, ApiError } from '@/lib/api'
 import { APP_MODE, tokenIssuedAt } from '@/lib/appMode'
+import { registerAndStartRemote, stopRemote } from '@/lib/remoteDevice'
+import { TwoFactorDialog, type MfaChallenge } from '@/components/auth/TwoFactorDialog'
 
 /** App sessions renew their 1-year token once it is older than this (Session 116). */
 const RENEW_AFTER_SECONDS = 7 * 86400
@@ -40,6 +42,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
   const [offline, setOffline] = useState(false)
+  // Session 146: pending Google Authenticator step of a sign-in (admins with 2FA)
+  const [mfa, setMfa] = useState<MfaChallenge | null>(null)
+  const mfaWait = useRef<{ resolve: (u: User) => void; reject: (e: Error) => void } | null>(null)
 
   /** Check the saved token. Only a real rejection (401) ends the session in the app. */
   const checkSession = useCallback(() => {
@@ -48,6 +53,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(res.data)
         setOffline(false)
         renewIfOld()
+        void registerAndStartRemote() // Session 148: resume the device service on app launch
       })
       .catch((e: unknown) => {
         if (APP_MODE && !(e instanceof ApiError && e.status === 401)) {
@@ -67,17 +73,47 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [checkSession])
 
   const login = useCallback(async (email: string, password: string) => {
-    const res = await api.post<{ status: number; data: { token: string; user: User } }>(
+    const res = await api.post<{ status: number; data: {
+      token?: string; user?: User
+      mfa_required?: boolean; challenge?: string; setup_required?: boolean; secret?: string; otpauth?: string
+    } }>(
       '/auth/login',
       APP_MODE ? { email, password, client: 'app' } : { email, password },
     )
-    localStorage.setItem('token', res.data.token)
-    setUser(res.data.user)
+    if (res.data.mfa_required && res.data.challenge) {
+      // Session 146: wait for the 2FA dialog; every login screen keeps calling login() unchanged.
+      const d = res.data
+      return new Promise<User>((resolve, reject) => {
+        mfaWait.current?.reject(new Error('Sign-in cancelled.')) // a newer attempt replaces an older one
+        mfaWait.current = { resolve, reject }
+        setMfa({ challenge: d.challenge!, setupRequired: !!d.setup_required, secret: d.secret, otpauth: d.otpauth })
+      })
+    }
+    localStorage.setItem('token', res.data.token!)
+    setUser(res.data.user!)
     setOffline(false)
-    return res.data.user
+    void registerAndStartRemote() // Session 148
+    return res.data.user!
+  }, [])
+
+  const finishMfa = useCallback((token: string, u: User) => {
+    localStorage.setItem('token', token)
+    setUser(u)
+    setOffline(false)
+    setMfa(null)
+    void registerAndStartRemote() // Session 148
+    mfaWait.current?.resolve(u)
+    mfaWait.current = null
+  }, [])
+
+  const cancelMfa = useCallback(() => {
+    setMfa(null)
+    mfaWait.current?.reject(new Error('Sign-in cancelled.'))
+    mfaWait.current = null
   }, [])
 
   const logout = useCallback(() => {
+    stopRemote() // Session 148: stop the device service and clear its token
     localStorage.removeItem('token')
     setUser(null)
     setOffline(false)
@@ -111,6 +147,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <AuthContext.Provider value={{ user, loading, offline, login, logout, hasRole, hasAnyRole, refresh }}>
       {children}
+      {mfa && <TwoFactorDialog prompt={mfa} onSuccess={finishMfa} onCancel={cancelMfa} />}
     </AuthContext.Provider>
   )
 }

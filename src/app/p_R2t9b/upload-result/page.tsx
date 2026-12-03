@@ -186,6 +186,8 @@ export default function TeacherUploadResultPage() {
     }
   }
 
+  const subjectName = () => availableSubjects.find((s) => s.key === subject)?.subject_name || subject
+
   const getExportColumns = () => {
     const cols = [
       { key: 'sl', label: 'SL No' },
@@ -199,21 +201,28 @@ export default function TeacherUploadResultPage() {
       { key: 'total', label: 'Total' },
       { key: 'grade', label: 'Grade' },
       { key: 'gpa', label: 'Grade Point' },
+      { key: 'remarks', label: 'Remarks' },
     )
     return cols
   }
 
   const getExportData = () => students.map((s) => {
+    // Session 143: reflect the on-screen list in the download — admin-absent & subject-absent students
+    // show "Absent" instead of blank/0, with a Remarks column.
+    const adminAbsent = !!s.admin_absent
+    const subjAbsent = s.grade === 'Absent'
+    const absent = adminAbsent || subjAbsent
     const row: any = {
       sl: s.sl,
       student_id: s.student_id,
       name: s.name,
-      total: s.total,
-      grade: s.grade,
-      gpa: s.gpa,
+      total: absent ? 'Absent' : s.total,
+      grade: absent ? 'Absent' : s.grade,
+      gpa: absent ? 'Absent' : Number(s.gpa).toFixed(2),
+      remarks: adminAbsent ? 'Absent (admin)' : subjAbsent ? 'Absent' : '',
     }
     partConfigs.forEach((p) => {
-      row[p.part_name] = s.partsData?.[p.part_name] ?? 0
+      row[p.part_name] = adminAbsent || s.absentIn?.includes(p.part_name) ? 'A' : (s.partsData?.[p.part_name] ?? 0)
     })
     return row
   })
@@ -221,15 +230,15 @@ export default function TeacherUploadResultPage() {
   const handleDownloadExcel = () => {
     const cols = getExportColumns()
     const data = getExportData()
-    const filename = `marks_${cls}_${examName}_${subject}_${year}`
+    const filename = `marks_${cls}_${examName}_${subjectName()}_${year}`
     exportToExcel(data, cols, filename)
   }
 
   const handleDownloadPDF = () => {
     const cols = getExportColumns()
     const data = getExportData()
-    const title = `Mark Sheet - ${examName} ${cls} ${year} - ${subject}`
-    const filename = `marks_${cls}_${examName}_${subject}_${year}`
+    const title = `Mark Sheet - ${examName} ${cls} ${year} - ${subjectName()}`
+    const filename = `marks_${cls}_${examName}_${subjectName()}_${year}`
     exportToPDF(data, cols, title, filename)
   }
 
@@ -272,14 +281,18 @@ export default function TeacherUploadResultPage() {
   }
 
   const tableData = students.map((s, i) => {
+    // Session 132: admin marked this student absent for this subject — marks are locked (backend also refuses).
+    const adminAbsent = !!s.admin_absent
     const row: any = {
       sl: s.sl,
       student_id: s.student_id,
-      name: s.name,
+      name: <span>{s.name}{adminAbsent && <span className="ml-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-700">Absent (admin)</span>}</span>,
     }
     partConfigs.forEach((p) => {
       const config = p
-      row[p.part_name] = (
+      row[p.part_name] = adminAbsent ? (
+        <span className="text-xs italic text-red-500">locked</span>
+      ) : (
         <MarkCell
           value={s.partsData?.[p.part_name] ?? 0}
           absent={s.absentIn.includes(p.part_name)}
@@ -290,6 +303,13 @@ export default function TeacherUploadResultPage() {
         />
       )
     })
+    if (adminAbsent) {
+      row.total = <span className="text-sm font-medium text-red-600">—</span>
+      row.grade = <span className="text-sm font-medium text-red-600">Absent</span>
+      row.gpa = <span className="text-sm font-medium text-red-600">Absent</span>
+      row.status = <span className="text-xs text-red-500">absent (admin)</span>
+      return row
+    }
     row.total = <span className={`text-sm font-medium ${s.grade === 'Absent' ? 'text-red-600' : ''}`}>{s.total}</span>
     row.grade = <span className={`text-sm font-medium ${s.grade === 'Absent' || s.grade === 'F' ? 'text-red-600' : ''}`}>{s.grade}</span>
     row.gpa = <span className={`text-sm font-medium ${s.grade === 'Absent' ? 'text-red-600' : ''}`}>{s.grade === 'Absent' ? 'Absent' : Number(s.gpa).toFixed(2)}</span>
@@ -325,7 +345,7 @@ export default function TeacherUploadResultPage() {
         <Card>
           <CardContent className="pt-6">
             <DataTable key={`grid-${subject}`} columns={getColumns()} data={tableData} emptyMessage="No students enrolled in this subject" />
-            <div className="mt-4 flex gap-2">
+            <div className="sticky bottom-0 -mx-6 mt-4 flex flex-wrap gap-2 border-t border-gray-100 bg-white px-6 py-3">
               <Button onClick={handleSave} disabled={saving || students.length === 0}>
                 {saving ? 'Saving...' : 'Save Results'}
               </Button>
@@ -333,9 +353,13 @@ export default function TeacherUploadResultPage() {
                 <>
                   <Button variant="secondary" onClick={async () => {
                     if (!year || !cls || !examName || !subject) return
+                    // `subject` state is the Select key (e.g. "paper-5"); the API needs the subject NAME
+                    // (same as Save), or the teacher gets "This subject is not assigned to you."
+                    const selected = availableSubjects.find((item) => item.key === subject)
+                    if (!selected) { alert('Choose an exam-configured subject before submitting.'); return }
                     if (!confirm('Submit all draft results to Exam Controller for approval? You cannot edit after submission.')) return
                     try {
-                      await api.post('/teacher/results/submit', { year, class: cls, exam_name: examName, subject })
+                      await api.post('/teacher/results/submit', { year, class: cls, exam_name: examName, subject: selected.subject_name })
                       alert('Results submitted for approval')
                       handleLoadStudents()
                     } catch (e: any) { alert(e.message) }

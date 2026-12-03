@@ -6,11 +6,11 @@ import { PanelLayout } from '@/components/layout'
 import { Button, Card, CardContent } from '@/components/ui'
 import { api, UPLOAD_BASE } from '@/lib/api'
 import {
-  CreditCard, Download, Search, Loader2, Trash2, Copy, ArrowUp, ArrowDown, RotateCcw, Save,
+  CreditCard, Download, Search, Loader2, Trash2, Copy, ArrowUp, ArrowDown, RotateCcw, RotateCw, Save,
 } from 'lucide-react'
 import {
   CardTemplate, CardElement, CardAssets, Person,
-  elementInnerHtml, elementBoxCss, buildPrintDoc, verifyUrlFor, niceDate,
+  elementInnerHtml, elementBoxCss, buildPrintDoc, verifyUrlForCode, niceDate,
 } from '@/lib/idcard'
 import { StudentFilters, filterStudents, EMPTY_STUDENT_FILTERS, StudentFilterState } from '@/components/students/StudentFilters'
 
@@ -45,12 +45,12 @@ async function loadAssets(): Promise<CardAssets> {
   return assets
 }
 
-async function qrFor(person: Person, audience: Audience): Promise<string> {
-  const token = String(person.verify_token || '')
-  const id = Number(person.id || 0)
-  if (!token || !id) return ''
+async function qrFor(person: Person): Promise<string> {
+  // Session 134: QR carries an opaque code (no id). Falls back to empty if the code isn't present.
+  const code = String(person.verify_code || '')
+  if (!code) return ''
   try {
-    return await QRCode.toDataURL(verifyUrlFor(siteBase(), audience, id, token), { width: 240, margin: 0 })
+    return await QRCode.toDataURL(verifyUrlForCode(siteBase(), code), { width: 240, margin: 0 })
   } catch {
     return ''
   }
@@ -71,16 +71,18 @@ function Designer() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [addKind, setAddKind] = useState('')
   const [people, setPeople] = useState<PersonRow[]>([])
-  const [peopleLoading, setPeopleLoading] = useState(false)
+  const [peopleLoading, setPeopleLoading] = useState(true)
   const [pickSel, setPickSel] = useState<Set<number>>(new Set())
   const [personQuery, setPersonQuery] = useState('')
+  const [customIds, setCustomIds] = useState<Set<number>>(new Set())
 
   const canvasRef = useRef<HTMLDivElement>(null)
   const drag = useRef<null | { mode: string; sx: number; sy: number; ox: number; oy: number; ow: number; oh: number; id: string }>(null)
 
+  // People picker list for the chosen audience. The loading flag is set true in the audience handler
+  // (and starts true) so no setState runs synchronously in the effect body.
   useEffect(() => {
     let alive = true
-    setPeopleLoading(true)
     api.get(`/admin/id-cards?type=${audience}`)
       .then((r: any) => { if (alive) setPeople((r.data || []).map((p: any) => ({ id: Number(p.id), name: String(p.name || ''), sub: String(p.student_id || p.designation || '') }))) })
       .catch(() => { if (alive) setPeople([]) })
@@ -88,15 +90,8 @@ function Designer() {
     return () => { alive = false }
   }, [audience])
 
-  // Which people already have a personal design (custom_ids comes back with the template).
-  useEffect(() => {
-    if (!tpl) return
-    const ids: number[] = (tpl as any).custom_ids || []
-    setPeople((prev) => prev.map((p) => ({ ...p, custom: ids.includes(p.id) })))
-  }, [tpl])
-
-  // Load a template + its field list + sample when the audience changes. State is reset in the
-  // audience <select> handler (not here) to avoid synchronous setState inside the effect.
+  // Load a template + its field list + sample + which people have their own design, when the audience
+  // changes. State is reset in the audience <select> handler to avoid synchronous setState in the effect.
   useEffect(() => {
     let alive = true
     api.get(`/admin/card-templates?audience=${audience}`)
@@ -105,18 +100,19 @@ function Designer() {
         setTpl(r.data.template)
         setFields(r.data.fields || [])
         setSample(r.data.sample || {})
+        setCustomIds(new Set<number>(r.data.custom_ids || []))
       })
       .catch((e: unknown) => alive && setMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not load' }))
     return () => { alive = false }
   }, [audience])
 
   const changeAudience = (a: Audience) => {
-    setTpl(null); setSelectedId(null); setDirty(false); setMsg(null); setPickSel(new Set()); setPersonQuery('')
+    setTpl(null); setSelectedId(null); setDirty(false); setMsg(null); setPickSel(new Set()); setPersonQuery(''); setPeopleLoading(true)
     setAudience(a)
   }
 
   useEffect(() => { loadAssets().then(setAssets) }, [])
-  useEffect(() => { if (sample && sample.id !== undefined) qrFor(sample, audience).then(setQr) }, [sample, audience])
+  useEffect(() => { if (sample && sample.id !== undefined) qrFor(sample).then(setQr) }, [sample, audience])
 
   // Fit the card into roughly a 340px-wide canvas.
   const pxPerMm = useMemo(() => (tpl ? Math.min(6, 340 / tpl.width_mm) : 4), [tpl])
@@ -212,10 +208,9 @@ function Designer() {
       setMsg(ids.length
         ? { ok: true, text: `Design saved only for the selected ${ids.length} person(s). Other people keep the general design.` }
         : { ok: true, text: 'ID card design saved for all. It is used for printing and for the QR verification.' })
-      // Refresh the "custom" badges after a per-person save.
+      // Refresh the "own design" badges after a per-person save.
       const r: any = await api.get(`/admin/card-templates?audience=${audience}`)
-      const cids: number[] = r.data.custom_ids || []
-      setPeople((prev) => prev.map((p) => ({ ...p, custom: cids.includes(p.id) })))
+      setCustomIds(new Set<number>(r.data.custom_ids || []))
     } catch (e: unknown) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : 'Save failed' })
     } finally { setSaving(false) }
@@ -230,8 +225,7 @@ function Designer() {
     try {
       const r: any = await api.post('/admin/card-templates/reset', { audience, ids })
       setTpl(r.data.template); setSelectedId(null); setDirty(false)
-      const cids: number[] = r.data.custom_ids || []
-      setPeople((prev) => prev.map((p) => ({ ...p, custom: cids.includes(p.id) })))
+      setCustomIds(new Set<number>(r.data.custom_ids || []))
       setMsg({ ok: true, text: ids.length ? 'Removed the personal design of the selected people.' : 'Reset to the default design.' })
     } catch (e: unknown) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : 'Reset failed' })
@@ -243,7 +237,7 @@ function Designer() {
     try {
       const r: any = await api.get(`/admin/card-templates?audience=${audience}&person_id=${p.id}`)
       setTpl(r.data.template); setSample(r.data.sample || {}); setSelectedId(null); setDirty(false)
-      setMsg({ ok: true, text: p.custom ? `Editing the personal design of ${p.name}.` : `${p.name} has no personal design — showing the general one. Save with them ticked to give them their own.` })
+      setMsg({ ok: true, text: customIds.has(p.id) ? `Editing the personal design of ${p.name}.` : `${p.name} has no personal design — showing the general one. Save with them ticked to give them their own.` })
     } catch (e: unknown) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not load' })
     } finally { setSaving(false) }
@@ -287,6 +281,12 @@ function Designer() {
           <Button size="sm" variant="outline" onClick={reset} disabled={!tpl || saving}>
             <RotateCcw className="h-4 w-4" /> Reset
           </Button>
+          {tpl && (
+            <Button size="sm" variant="ghost" onClick={() => { setTpl({ ...tpl, width_mm: tpl.height_mm, height_mm: tpl.width_mm }); setDirty(true) }}
+              title="Swap width and height">
+              <RotateCw className="h-4 w-4" /> {tpl.width_mm < tpl.height_mm ? 'Make landscape' : 'Make portrait'}
+            </Button>
+          )}
         </div>
 
         {msg && <p className={`rounded-lg px-3 py-2 text-sm ${msg.ok ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-700'}`}>{msg.text}</p>}
@@ -349,7 +349,7 @@ function Designer() {
                   <input type="checkbox" checked={pickSel.has(p.id)} onChange={() => togglePick(p.id)} onClick={(e) => e.stopPropagation()} />
                   <span className="flex-1 truncate text-sm text-gray-800">
                     {p.name}
-                    {p.custom && <span className="ml-1 rounded bg-blue-100 px-1 text-[10px] font-medium text-blue-700">own design</span>}
+                    {customIds.has(p.id) && <span className="ml-1 rounded bg-blue-100 px-1 text-[10px] font-medium text-blue-700">own design</span>}
                   </span>
                   <span className="text-xs text-gray-500">{p.sub}</span>
                   <button type="button" className="text-[11px] text-blue-600 underline" onClick={(e) => { e.stopPropagation(); loadPersonDesign(p) }} title="Load this person's design in the canvas">edit</button>
@@ -542,17 +542,13 @@ function Printer() {
       const tpl: CardTemplate = tplRes.data.template
       const personTemplates: Record<string, CardTemplate> = tplRes.data.person_templates || {}
       const qrMap: Record<string, string> = {}
-      for (const p of chosen) qrMap[String(p.id)] = await qrFor(p, type)
-      // People with their own saved design print with it; everyone else with the general template.
-      const customPeople = chosen.filter((p) => personTemplates[String(p.id)])
-      const generalPeople = chosen.filter((p) => !personTemplates[String(p.id)])
-      const doc = [
-        generalPeople.length ? buildPrintDoc(`${type} ID Cards`, tpl, generalPeople, type, assets, qrMap) : '',
-        ...customPeople.map((p) => buildPrintDoc(`${type} ID Cards`, personTemplates[String(p.id)], [p], type, assets, qrMap)),
-      ].filter(Boolean)
+      for (const p of chosen) qrMap[String(p.id)] = await qrFor(p)
+      // Each person prints with their own saved design if they have one, else the general template.
+      const templateFor = (p: Person) => personTemplates[String(p.id)] || tpl
+      const doc = buildPrintDoc(`${type} ID Cards`, templateFor, chosen, type, assets, qrMap)
       const win = window.open('', '_blank')
       if (!win) { alert('Popup blocked. Please allow popups for this site.'); return }
-      win.document.write(doc.join('<div style="page-break-after:always"></div>'))
+      win.document.write(doc)
       win.document.close()
     } catch (e) {
       alert(e instanceof Error ? e.message : 'Could not generate cards')

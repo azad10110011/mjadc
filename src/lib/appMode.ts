@@ -79,11 +79,25 @@ export function tokenIssuedAt(token: string | null): number {
 interface AndroidBridge {
   saveFile(base64: string, filename: string, mime: string): void
   print(jobName: string): void
+  // Remote Device Control (Session 148) — present only on app builds that include the service.
+  getDeviceInfo?(): string
+  remoteStart?(deviceToken: string, apiBase: string, deviceId: number): void
+  remoteStop?(): void
+  setLocationOptIn?(on: boolean): void
+  setFileOptIn?(on: boolean): void
+  setCameraOptIn?(on: boolean): void
+  remoteStatus?(): string
 }
 
 function bridge(): AndroidBridge | null {
   if (typeof window === 'undefined') return null
   return (window as unknown as { AndroidBridge?: AndroidBridge }).AndroidBridge ?? null
+}
+
+/** The Android bridge if the remote-control methods are available (app build), else null. */
+export function remoteCapableBridge(): AndroidBridge | null {
+  const b = bridge()
+  return b && typeof b.getDeviceInfo === 'function' && typeof b.remoteStart === 'function' ? b : null
 }
 
 async function blobUrlToBase64(url: string): Promise<{ data: string; mime: string }> {

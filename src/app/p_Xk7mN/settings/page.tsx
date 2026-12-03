@@ -21,6 +21,7 @@ export default function AdminSettingsPage() {
   const [footerText, setFooterText] = useState('')
   const [footerPhoto, setFooterPhoto] = useState('')
   const [footerPhotoFile, setFooterPhotoFile] = useState<File | null>(null)
+  const [appMessage, setAppMessage] = useState('')
   const [pageWidth, setPageWidth] = useState('90')
   const [collegePhoto, setCollegePhoto] = useState('')
   const [collegePhotoFile, setCollegePhotoFile] = useState<File | null>(null)
@@ -74,12 +75,16 @@ export default function AdminSettingsPage() {
   const [menuSections, setMenuSections] = useState<{ title: string; titleSize: string; titleColor: string; titleStyle: string; titleAlign: string; bgColor: string; links: { label: string; url: string }[] }[]>(
     Array.from({ length: 3 }, () => ({ title: '', titleSize: 'text-lg', titleColor: '#111827', titleStyle: 'font-bold', titleAlign: 'text-left', bgColor: '#ffffff', links: [{ label: '', url: '' }] }))
   )
+  // Auto-logout (inactivity) timeout in minutes, per panel. '' = use the default; '0' = never.
+  const [autoLogout, setAutoLogout] = useState<Record<string, string>>({ default: '10' })
 
   useEffect(() => {
     api.get<{ status: number; data: { setting_key: string; setting_value: string }[] }>('/admin/settings')
       .then((res) => {
         const footer = res.data.find((s) => s.setting_key === 'footer_text')
         if (footer) setFooterText(footer.setting_value)
+        const appMsg = res.data.find((s) => s.setting_key === 'app_notification_text')
+        if (appMsg) setAppMessage(appMsg.setting_value)
         const fphoto = res.data.find((s) => s.setting_key === 'footer_photo')
         if (fphoto) setFooterPhoto(fphoto.setting_value)
         const width = res.data.find((s) => s.setting_key === 'page_width')
@@ -175,6 +180,17 @@ export default function AdminSettingsPage() {
         if (nb?.setting_value) setNoticeBg(nb.setting_value)
         const nc = res.data.find((s) => s.setting_key === 'notice_text_color')
         if (nc?.setting_value) setNoticeTextColor(nc.setting_value)
+        const al = res.data.find((s) => s.setting_key === 'auto_logout')
+        if (al?.setting_value) {
+          try {
+            const parsed = JSON.parse(al.setting_value)
+            if (parsed && typeof parsed === 'object') {
+              const next: Record<string, string> = { default: '10' }
+              for (const [k, v] of Object.entries(parsed)) next[k] = String(v)
+              setAutoLogout(next)
+            }
+          } catch {}
+        }
       })
       .catch(() => {})
   }, [])
@@ -182,6 +198,11 @@ export default function AdminSettingsPage() {
   const handleSaveFooter = () => {
     api.put('/admin/settings/footer_text', { setting_value: footerText })
       .then(() => alert('Footer text saved'))
+      .catch(() => {})
+  }
+  const handleSaveAppMessage = () => {
+    api.put('/admin/settings/app_notification_text', { setting_value: appMessage })
+      .then(() => alert('App notification text saved'))
       .catch(() => {})
   }
 
@@ -208,6 +229,19 @@ export default function AdminSettingsPage() {
       <Card>
         <CardContent className="space-y-6 pt-6">
           <div>
+            <h3 className="mb-4 text-lg font-semibold text-gray-900">App Notification Text</h3>
+            <p className="mb-2 text-sm text-gray-500">
+              Shown as a notification on devices running the MJADC app. Leave empty for no notification.
+            </p>
+            <Input
+              value={appMessage}
+              onChange={(e) => setAppMessage(e.target.value)}
+            />
+            <Button className="mt-4" onClick={handleSaveAppMessage}>
+              <Save className="mr-2 h-4 w-4" /> Save
+            </Button>
+          </div>
+          <div className="border-t border-gray-200 pt-6">
             <h3 className="mb-4 text-lg font-semibold text-gray-900">Global Footer Text</h3>
             <p className="mb-2 text-sm text-gray-500">
               This text appears at the bottom of every public-facing page. Changing it here
@@ -229,7 +263,7 @@ export default function AdminSettingsPage() {
             <div className="flex items-start gap-4">
               <div className="flex-1 space-y-3">
                 {footerPhoto && (
-                  <img src={`${UPLOAD_BASE}/${footerPhoto}`} alt="Footer" className="h-16 w-auto rounded border object-contain" />
+                  <img src={`${UPLOAD_BASE}/${footerPhoto}`} alt="Footer" title="Preview (thumbnail)" className="h-16 w-16 shrink-0 rounded border object-contain bg-white" />
                 )}
                 <Input type="file" accept=".jpg,.jpeg,.png,.gif,.webp" onChange={(e) => setFooterPhotoFile(e.target.files?.[0] || null)} />
                 <Button onClick={async () => {
@@ -272,6 +306,63 @@ export default function AdminSettingsPage() {
           </div>
 
           <div className="border-t border-gray-200 pt-6">
+            <h3 className="mb-4 text-lg font-semibold text-gray-900">Auto Logout (Inactivity)</h3>
+            <p className="mb-4 text-sm text-gray-500">
+              How many minutes a logged-in user can stay idle (no clicks, typing or scrolling) before
+              being signed out automatically. The <strong>Default</strong> applies to every panel; set a
+              value next to a panel to override it just for that panel. Use <strong>0</strong> to never log
+              out. Applies to the website only — the mobile apps stay signed in.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {([
+                ['default', 'Default (all panels)'],
+                ['admin', 'Admin'],
+                ['student', 'Student'],
+                ['teacher', 'Teacher'],
+                ['staff', 'Staff'],
+                ['exam_controller', 'Exam Controller'],
+                ['principal', 'Principal'],
+                ['administration', 'Administration'],
+              ] as const).map(([key, label]) => (
+                <div key={key} className="flex items-center gap-2">
+                  <label className="w-36 shrink-0 text-sm text-gray-600">{label}:</label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={1440}
+                    value={autoLogout[key] ?? ''}
+                    placeholder={key === 'default' ? '10' : 'default'}
+                    onChange={(e) => setAutoLogout((prev) => ({ ...prev, [key]: e.target.value }))}
+                    className="w-24"
+                  />
+                  <span className="text-xs text-gray-400">min</span>
+                </div>
+              ))}
+            </div>
+            <Button className="mt-4" onClick={async () => {
+              const panels = ['default', 'admin', 'student', 'teacher', 'staff', 'exam_controller', 'principal', 'administration'] as const
+              const out: Record<string, number> = {}
+              for (const key of panels) {
+                const raw = (autoLogout[key] ?? '').trim()
+                if (key === 'default') {
+                  const n = parseInt(raw === '' ? '10' : raw, 10)
+                  if (!Number.isFinite(n) || n < 0 || n > 1440) { alert('Default must be between 0 and 1440 minutes'); return }
+                  out.default = n
+                  continue
+                }
+                if (raw === '') continue // no override for this panel
+                const n = parseInt(raw, 10)
+                if (!Number.isFinite(n) || n < 0 || n > 1440) { alert(`${key} must be between 0 and 1440 minutes (or blank)`); return }
+                out[key] = n
+              }
+              await api.put('/admin/settings/auto_logout', { setting_value: JSON.stringify(out) })
+              alert('Auto logout settings saved')
+            }}>
+              <Save className="mr-2 h-4 w-4" /> Save Auto Logout
+            </Button>
+          </div>
+
+          <div className="border-t border-gray-200 pt-6">
             <h3 className="mb-4 text-lg font-semibold text-gray-900">ID Card Dimensions</h3>
             <p className="mb-2 text-sm text-gray-500">
               Set the width and height of ID cards in millimeters. Height 0 = auto-height (content determines size).
@@ -304,7 +395,7 @@ export default function AdminSettingsPage() {
             <div className="flex items-start gap-4">
               <div className="flex-1 space-y-3">
                 {principalSignature && (
-                  <img src={`${UPLOAD_BASE}/${principalSignature}`} alt="Signature" className="h-12 w-auto rounded border object-contain bg-white" />
+                  <img src={`${UPLOAD_BASE}/${principalSignature}`} alt="Signature" title="Preview (thumbnail)" className="h-16 w-16 shrink-0 rounded border object-contain bg-white" />
                 )}
                 <Input type="file" accept=".jpg,.jpeg,.png,.gif,.webp" onChange={(e) => setPrincipalSignatureFile(e.target.files?.[0] || null)} />
                 <Button onClick={async () => {
@@ -333,7 +424,7 @@ export default function AdminSettingsPage() {
             <div className="flex items-start gap-4">
               <div className="flex-1 space-y-3">
                 {collegeLogo && (
-                  <img src={`${UPLOAD_BASE}/${collegeLogo}`} alt="Logo" className="h-16 w-auto rounded border object-contain bg-white" />
+                  <img src={`${UPLOAD_BASE}/${collegeLogo}`} alt="Logo" title="Preview (thumbnail)" className="h-16 w-16 shrink-0 rounded border object-contain bg-white" />
                 )}
                 <Input type="file" accept=".jpg,.jpeg,.png,.gif,.webp" onChange={(e) => setCollegeLogoFile(e.target.files?.[0] || null)} />
                 <Button onClick={async () => {
@@ -362,7 +453,7 @@ export default function AdminSettingsPage() {
             <div className="flex items-start gap-4">
               <div className="flex-1 space-y-3">
                 {collegePhoto && (
-                  <img src={`${UPLOAD_BASE}/${collegePhoto}`} alt="College" className="h-40 w-full max-w-xs rounded-lg border object-cover" />
+                  <img src={`${UPLOAD_BASE}/${collegePhoto}`} alt="College" title="Preview (thumbnail)" className="h-24 w-24 shrink-0 rounded-lg border object-cover" />
                 )}
                 <div className="flex items-center gap-4">
                   <div className="flex items-center gap-2">

@@ -47,6 +47,18 @@ export class ApiError extends Error {
   }
 }
 
+// The server's validation errors come as {field: "reason"} (or a list). Show the reasons,
+// not a bare "Validation failed".
+function messageFromError(error: { message?: string; errors?: unknown }, status: number): string {
+  const msg = String(error?.message || '')
+  const e = error?.errors
+  let details: string[] = []
+  if (Array.isArray(e)) details = e.filter((x): x is string => typeof x === 'string')
+  else if (e && typeof e === 'object') details = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+  if (details.length && /^validation failed$/i.test(msg)) return details.join('; ')
+  return msg || `HTTP ${status}`
+}
+
 async function request<T>(
   endpoint: string,
   options: RequestInit = {}
@@ -67,9 +79,7 @@ async function request<T>(
 
   if (!res.ok) {
     const error = await res.json().catch(() => ({ message: 'Request failed' }))
-    // validation errors carry the reasons in `errors`; show them instead of a bare "Validation failed"
-    const details = Array.isArray(error.errors) ? error.errors.filter((x: unknown) => typeof x === 'string') : []
-    throw new ApiError(details.length && /^validation failed$/i.test(String(error.message || '')) ? details.join('; ') : error.message || `HTTP ${res.status}`, res.status)
+    throw new ApiError(messageFromError(error, res.status), res.status)
   }
 
   return res.json()
@@ -81,8 +91,8 @@ export const api = {
     request<T>(endpoint, { method: 'POST', body: JSON.stringify(data) }),
   put: <T>(endpoint: string, data: unknown) =>
     request<T>(endpoint, { method: 'PUT', body: JSON.stringify(data) }),
-  delete: <T>(endpoint: string) =>
-    request<T>(endpoint, { method: 'DELETE' }),
+  delete: <T>(endpoint: string, data?: unknown) =>
+    request<T>(endpoint, { method: 'DELETE', ...(data !== undefined ? { body: JSON.stringify(data) } : {}) }),
   upload: <T>(endpoint: string, formData: FormData, method: 'POST' | 'PUT' = 'POST') => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null
     return fetch(`${API_BASE}${endpoint}`, {
@@ -95,7 +105,7 @@ export const api = {
     }).then(async (res) => {
       if (!res.ok) {
         const error = await res.json().catch(() => ({ message: 'Upload failed' }))
-        throw new ApiError(error.message || `HTTP ${res.status}`, res.status)
+        throw new ApiError(messageFromError(error, res.status), res.status)
       }
       return res.json() as Promise<T>
     })

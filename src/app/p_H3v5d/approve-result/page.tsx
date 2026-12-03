@@ -49,12 +49,14 @@ export default function ExamControllerApproveResultPage() {
     setDetailOpen(true)
     try {
       const r: any = await api.get(`/exam-controller/results/detail?exam_name=${encodeURIComponent(exam_name)}&subject=${encodeURIComponent(subject)}&class=${encodeURIComponent(cls)}`)
+      // Session 144: backend now derives CQ/MCQ/Practical from parts_data; absent parts show "A".
+      const mark = (v: unknown, absent: boolean) => (absent ? 'A' : Number(v ?? 0))
       setDetailData((r.data || []).map((s: any, i: number) => ({
         ...s,
         sl: i + 1,
-        mcq: s.mcq ?? 0,
-        cq: s.cq ?? 0,
-        practical: s.practical ?? 0,
+        mcq: mark(s.mcq, !!s.mcq_absent),
+        cq: mark(s.cq, !!s.cq_absent),
+        practical: mark(s.practical, !!s.practical_absent),
         total: s.total ?? 0,
         gpa: Number(s.gpa ?? 0).toFixed(2),
       })))

@@ -16,10 +16,13 @@ import { api, UPLOAD_BASE } from "@/lib/api";
 import { COMPULSORY_SUBJECTS } from "@/lib/subjects";
 import { photoUrl } from "@/lib/photo";
 import { Printer, Download, Save } from "lucide-react";
+import { DocDesignPanel } from "@/components/docdesign/DocDesignPanel";
+import { DocDesign, DOC_DESIGN_DEFAULTS, docDesignVars, hexToRgb, mixWhite } from "@/lib/docDesign";
 
 const ALL_GROUPS = [{ value: "", label: "All Groups" }];
 interface AdmitStudent {
   student_id: string;
+  verify_code?: string;
   name: string;
   name_bn: string | null;
   father_name: string | null;
@@ -145,6 +148,7 @@ export default function AdminAdmitCardPage() {
   const [logoSrc, setLogoSrc] = useState<string>("");
 
   const [config, setConfig] = useState<AdmitConfig>(DEFAULT_CONFIG);
+  const [design, setDesign] = useState<DocDesign>(DOC_DESIGN_DEFAULTS.admit_card);
   const [configLoading, setConfigLoading] = useState(true);
   const [configSaving, setConfigSaving] = useState(false);
   const [configMsg, setConfigMsg] = useState("");
@@ -283,7 +287,9 @@ export default function AdminAdmitCardPage() {
       for (const s of list) {
         // Session 106: printed QR codes always point at the public website (never localhost / a non-www alias)
         const site = (process.env.NEXT_PUBLIC_SITE_URL || window.location.origin).replace(/\/+$/, "");
-        const verifyUrl = `${site}/verify/exam-fee/?student_id=${encodeURIComponent(s.student_id)}&year=${year}&exam=${encodeURIComponent(examName)}`;
+        // Session 134: QR carries an OPAQUE code (no student_id), so the link can't be enumerated.
+        if (!s.verify_code) continue;
+        const verifyUrl = `${site}/verify/?c=${encodeURIComponent(s.verify_code)}`;
         qrMap[s.student_id] = await QRCode.toDataURL(verifyUrl, {
           width: 200,
           margin: 1,
@@ -343,10 +349,21 @@ export default function AdminAdmitCardPage() {
 
   const handleDownload = async () => {
     const doc = new jsPDF({
-      orientation: "portrait",
+      orientation: design.orientation,
       unit: "mm",
       format: "a4",
     });
+    // Design colours for the PDF, derived from the saved look (tints lighten the accent toward white).
+    const accentRgb = hexToRgb(design.accent);
+    const pdfColors: PdfColors = {
+      accent: accentRgb,
+      accentText: hexToRgb(design.accent_text),
+      title: hexToRgb(design.title),
+      text: hexToRgb(design.text),
+      border: hexToRgb(design.border),
+      tint: mixWhite(accentRgb, 0.85),
+      tint2: mixWhite(accentRgb, 0.93),
+    };
     const pageW = doc.internal.pageSize.getWidth();
     const pageH = doc.internal.pageSize.getHeight();
     const margin = 12;
@@ -437,6 +454,7 @@ export default function AdminAdmitCardPage() {
         examLabel,
         studentFields(s),
         qrCodes[s.student_id] || null,
+        pdfColors,
         routineFor(s, routine),
         logoDataUrl,
         logoImg,
@@ -657,8 +675,10 @@ export default function AdminAdmitCardPage() {
         </CardContent>
       </Card>
 
+      <DocDesignPanel type="admit_card" value={design} onChange={setDesign} />
+
       {students.length > 0 && (
-        <div className="admit-print-container">
+        <div className="admit-print-container" data-orient={design.orientation} style={docDesignVars(design)}>
           {pages.map((pageStudents, pIdx) => (
             <div
               key={pIdx}
@@ -759,13 +779,16 @@ export default function AdminAdmitCardPage() {
         </div>
       )}
 
+      <style jsx global>{`@media print { @page { size: A4 ${design.orientation}; } }`}</style>
       <style jsx>{`
         .no-print {
           font-family: inherit;
         }
         .admit-print-container {
-          font-family: "Times New Roman", Times, serif;
+          font-family: var(--doc-font, "Times New Roman", Times, serif);
+          color: var(--doc-text, #1f2937);
         }
+        .admit-print-container[data-orient="landscape"] .admit-card { max-width: 297mm; }
         .admit-page {
           display: flex;
           flex-direction: column;
@@ -776,19 +799,19 @@ export default function AdminAdmitCardPage() {
           background: white;
         }
         .admit-card {
-          border: 2px solid #1e3a8a;
+          border: 2px solid var(--doc-accent);
           border-radius: 10px;
           overflow: hidden;
           padding: 0 18px 14px;
           flex: 1;
-          background: #ffffff;
+          background: var(--doc-bg, #ffffff);
         }
         .header-area {
           text-align: center;
           margin: 0 -18px 10px;
           padding: 10px 12px 8px;
-          background: linear-gradient(180deg, #dbeafe 0%, #eff6ff 100%);
-          border-bottom: 2px solid #1e3a8a;
+          background: linear-gradient(180deg, color-mix(in srgb, var(--doc-accent) 15%, white) 0%, color-mix(in srgb, var(--doc-accent) 7%, white) 100%);
+          border-bottom: 2px solid var(--doc-accent);
         }
         .header-logo-row {
           display: flex;
@@ -805,7 +828,7 @@ export default function AdminAdmitCardPage() {
           font-size: 18px;
           font-weight: bold;
           margin: 0;
-          color: #1e3a8a;
+          color: var(--doc-accent);
           letter-spacing: 0.4px;
         }
         .college-address {
@@ -818,8 +841,8 @@ export default function AdminAdmitCardPage() {
           font-weight: 700;
           margin-top: 6px;
           margin-bottom: 0;
-          background: #1e3a8a;
-          color: #ffffff;
+          background: var(--doc-accent);
+          color: var(--doc-accent-text, #ffffff);
           padding: 2px 18px;
           border-radius: 999px;
           letter-spacing: 2px;
@@ -828,7 +851,7 @@ export default function AdminAdmitCardPage() {
           font-size: 12.5px;
           font-weight: 600;
           margin-top: 5px;
-          color: #b91c1c;
+          color: var(--doc-title);
           text-transform: uppercase;
           letter-spacing: 0.6px;
         }
@@ -844,9 +867,9 @@ export default function AdminAdmitCardPage() {
           width: 70px;
           height: 90px;
           object-fit: cover;
-          border: 2px solid #1e3a8a;
+          border: 2px solid var(--doc-accent);
           border-radius: 6px;
-          background: #fff;
+          background: var(--doc-bg, #fff);
         }
         .photo-placeholder {
           display: flex;
@@ -868,7 +891,7 @@ export default function AdminAdmitCardPage() {
         }
         .info-label {
           font-weight: 700;
-          color: #1e3a8a;
+          color: var(--doc-accent);
         }
         .qr-area {
           flex-shrink: 0;
@@ -881,7 +904,7 @@ export default function AdminAdmitCardPage() {
         .qr-caption {
           display: block;
           font-size: 9px;
-          color: #1e3a8a;
+          color: var(--doc-accent);
           font-weight: 600;
           margin-top: 2px;
         }
@@ -901,22 +924,22 @@ export default function AdminAdmitCardPage() {
         }
         .routine-table th,
         .routine-table td {
-          border: 1px solid #94a3b8;
+          border: 1px solid var(--doc-border);
           padding: 3px 6px;
           text-align: left;
         }
         .routine-table th {
-          background: #1e3a8a;
-          color: #fff;
+          background: var(--doc-accent);
+          color: var(--doc-accent-text, #fff);
           font-weight: bold;
         }
         .routine-table tbody tr:nth-child(even) {
-          background: #eff6ff;
+          background: color-mix(in srgb, var(--doc-accent) 7%, white);
         }
         .routine-note {
           font-size: 12px;
           margin: 3px 0 0;
-          color: #1e3a8a;
+          color: var(--doc-accent);
           font-weight: 600;
           text-align: center;
         }
@@ -982,6 +1005,9 @@ export default function AdminAdmitCardPage() {
   );
 }
 
+type Rgb = [number, number, number];
+type PdfColors = { accent: Rgb; accentText: Rgb; title: Rgb; text: Rgb; border: Rgb; tint: Rgb; tint2: Rgb };
+
 function drawCardPdf(
   doc: jsPDF,
   margin: number,
@@ -992,20 +1018,21 @@ function drawCardPdf(
   examLabel: string,
   fields: [string, string][],
   qrDataUrl: string | null,
+  colors: PdfColors,
   routine: { id: number; exam_date: string; exam_time?: string | null; subjects: string[] }[] = [],
   logoDataUrl?: string | null,
   logoImg?: HTMLImageElement | null,
   photoDataUrl?: string | null,
   photoImg?: HTMLImageElement | null,
 ) {
-  const NAVY = [30, 58, 138] as const;
+  const NAVY = colors.accent;
 
   // Card frame (navy, rounded) + header banner — mirrors .admit-card/.header-area
   doc.setLineWidth(0.6);
   doc.setDrawColor(NAVY[0], NAVY[1], NAVY[2]);
   doc.roundedRect(margin, y, cardW, cardH, 2, 2);
   const headerH = 30;
-  doc.setFillColor(219, 234, 254); // #dbeafe
+  doc.setFillColor(colors.tint[0], colors.tint[1], colors.tint[2]);
   doc.rect(margin + 0.3, y + 0.3, cardW - 0.6, headerH, "F");
   doc.line(margin, y + headerH, margin + cardW, y + headerH);
 
@@ -1030,7 +1057,7 @@ function drawCardPdf(
   doc.text(config.college_name, nameX, y + 10, {
     align: "center",
   });
-  doc.setTextColor(0, 0, 0);
+  doc.setTextColor(colors.text[0], colors.text[1], colors.text[2]);
   doc.setFont("times", "normal");
   doc.setFontSize(9);
   doc.text(config.college_address, margin + cardW / 2, y + 15.5, {
@@ -1042,14 +1069,14 @@ function drawCardPdf(
   const chipW = 46;
   doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
   doc.roundedRect(margin + cardW / 2 - chipW / 2, y + 18, chipW, 6.5, 3, 3, "F");
-  doc.setTextColor(255, 255, 255);
+  doc.setTextColor(colors.accentText[0], colors.accentText[1], colors.accentText[2]);
   doc.text("ADMIT CARD", margin + cardW / 2, y + 22.6, { align: "center" });
-  doc.setTextColor(185, 28, 28); // #b91c1c exam label
+  doc.setTextColor(colors.title[0], colors.title[1], colors.title[2]);
   doc.setFontSize(9);
   doc.text(examLabel.toUpperCase(), margin + cardW / 2, y + 27.5, {
     align: "center",
   });
-  doc.setTextColor(0, 0, 0);
+  doc.setTextColor(colors.text[0], colors.text[1], colors.text[2]);
 
   const contentY = y + 33;
   let infoX = margin + 6;
@@ -1074,7 +1101,7 @@ function drawCardPdf(
         align: "center",
       });
     }
-    doc.setDrawColor(0, 0, 0);
+    doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
     infoX = margin + 6 + photoW + 5;
   }
 
@@ -1089,7 +1116,7 @@ function drawCardPdf(
     doc.text("Fee Verify QR", qrX + qrSize / 2, contentY + qrSize + 3, {
       align: "center",
     });
-    doc.setTextColor(0, 0, 0);
+    doc.setTextColor(colors.text[0], colors.text[1], colors.text[2]);
   }
 
   const colW = (cardW - (infoX - margin) - 8 - (qrDataUrl ? 26 : 0)) / 2;
@@ -1102,7 +1129,7 @@ function drawCardPdf(
     doc.setFont("times", "bold");
     doc.setTextColor(NAVY[0], NAVY[1], NAVY[2]);
     doc.text(`${label}:`, fx, fy);
-    doc.setTextColor(0, 0, 0);
+    doc.setTextColor(colors.text[0], colors.text[1], colors.text[2]);
     doc.setFont("times", "normal");
     // Long names (esp. Bangla) would run into the neighbouring column or the
     // QR — clamp the value width and splitLines() wraps it onto extra lines
@@ -1139,7 +1166,7 @@ function drawCardPdf(
     doc.text("EXAM ROUTINE (own subjects only)", margin + cardW / 2, ry + 3, {
       align: "center",
     });
-    doc.setTextColor(0, 0, 0);
+    doc.setTextColor(colors.text[0], colors.text[1], colors.text[2]);
     // Narrow Date/Day/Time; Subject takes exactly the remainder so the table
     // right edge sits 6mm INSIDE the card border (right: margin+cardW-6).
     doc.setFontSize(9); // header + row cell font
@@ -1149,12 +1176,12 @@ function drawCardPdf(
     const headY = ry + 9;
     doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
     doc.rect(cols[0], headY - 4, tableRight - cols[0], 5, "F");
-    doc.setTextColor(255, 255, 255);
+    doc.setTextColor(colors.accentText[0], colors.accentText[1], colors.accentText[2]);
     doc.text("Date", cols[0] + 1, headY);
     doc.text("Day", cols[1] + 1, headY);
     doc.text("Time", cols[2] + 1, headY);
     doc.text("Subject", cols[3] + 1, headY);
-    doc.setTextColor(0, 0, 0);
+    doc.setTextColor(colors.text[0], colors.text[1], colors.text[2]);
     doc.setFont("times", "normal");
     let rowY = headY + 5;
     const rowsDrawn = Math.min(routine.length, 8);
@@ -1163,7 +1190,7 @@ function drawCardPdf(
     // paint over them (that was the broken-line bug)
     routine.slice(0, 8).forEach((_, ri) => {
       if (ri % 2 === 1) {
-        doc.setFillColor(239, 246, 255); // #eff6ff
+        doc.setFillColor(colors.tint2[0], colors.tint2[1], colors.tint2[2]);
         doc.rect(cols[0], headY + 1 + ri * rowH, tableRight - cols[0], rowH, "F");
       }
     });
@@ -1181,7 +1208,7 @@ function drawCardPdf(
     });
     // continuous full grid: outer frame + every column separator, one stroke
     const colXs = [cols[0], cols[1], cols[2], cols[3], tableRight];
-    doc.setDrawColor(148, 163, 184); // #94a3b8 like the preview borders
+    doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
     colXs.forEach((cx) => doc.line(cx, headY - 4, cx, tableBottom - 4));
     doc.line(cols[0], headY - 4, tableRight, headY - 4);
     doc.line(cols[0], tableBottom - 4, tableRight, tableBottom - 4);
@@ -1189,7 +1216,7 @@ function drawCardPdf(
       const ly = headY + 1 + ri * rowH;
       doc.line(cols[0], ly, tableRight, ly);
     }
-    doc.setDrawColor(0, 0, 0);
+    doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
   }
 
   if (config.signatures) {
