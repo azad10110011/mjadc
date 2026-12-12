@@ -100,7 +100,7 @@ function Verified({ t }: { t: TranscriptData & { verified_since: string | null }
     ["Mother's Name", t.mother_name || 'N/A'],
     ['Class', t.class],
     ['Group', t.group || 'N/A'],
-    ['Academic Session', t.academic_session || 'N/A'],
+    ['Session', t.academic_session || 'N/A'],
     ['Exam', `${t.exam_name} ${t.year}`],
   ]
   return (

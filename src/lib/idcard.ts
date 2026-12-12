@@ -1,7 +1,11 @@
 // Shared ID card model + rendering, used by the designer (interactive) and the print output (HTML string),
 // so what Admin designs is exactly what prints. Positions/sizes are in millimetres; font sizes in points.
 
-export type ElType = 'field' | 'text' | 'photo' | 'qr' | 'image' | 'box' | 'line'
+// routine = the Admit Card's exam routine table (Session 36); its rows come from person.__routine.
+export type ElType = 'field' | 'text' | 'photo' | 'qr' | 'image' | 'box' | 'line' | 'routine'
+
+/** One row of an admit card routine (already filtered to the student's own subjects). */
+export interface RoutineRow { date: string; day: string; time: string; subjects: string }
 
 export interface CardElement {
   id: string
@@ -89,6 +93,16 @@ export function photoUrlOf(person: Person, uploadBase: string): string | null {
   return `${uploadBase}/${s(p).replace(/^\/+/, '')}`
 }
 
+/** Session 36: the plain text a field / text element shows (same rules as the HTML below) — used by the PDF. */
+export function elementText(el: CardElement, person: Person, audience: string): string {
+  if (el.type === 'text') return renderTemplate(el.text || '', person, audience)
+  if (el.type !== 'field') return ''
+  const label = el.label || ''
+  if (hasPlaceholder(label)) return renderTemplate(label, person, audience)
+  const val = resolveField(person, el.field || '', audience)
+  return label ? `${label} ${val}`.trim() : val
+}
+
 // Content HTML for one element (no positioning — the wrapper handles position/appearance).
 export function elementInnerHtml(
   el: CardElement,
@@ -125,9 +139,26 @@ export function elementInnerHtml(
         ? `<img src="${url}" style="width:100%;height:100%;object-fit:contain;display:block" crossorigin="anonymous"/>`
         : ''
     }
+    case 'routine':
+      return routineTableHtml(el, (person.__routine as RoutineRow[] | undefined) || [])
     default:
       return ''
   }
+}
+
+// Session 36: the admit card routine as a table. Header = the element's fill colour (white text), grid
+// lines = its border colour, body text = its text colour; the font size is inherited from the element.
+export function routineTableHtml(el: CardElement, rows: RoutineRow[]): string {
+  const line = el.border || '#9ca3af'
+  const head = el.bg || '#1e3a5f'
+  const cell = `border:1px solid ${line};padding:0.25em 0.45em;text-align:left;vertical-align:top`
+  const th = `${cell};background:${head};color:#ffffff;font-weight:700`
+  const body = rows.length
+    ? rows.map((r, i) =>
+        `<tr style="${i % 2 ? 'background:rgba(0,0,0,0.035)' : ''}"><td style="${cell};white-space:nowrap">${esc(r.date)}</td><td style="${cell};white-space:nowrap">${esc(r.day)}</td><td style="${cell};white-space:nowrap">${esc(r.time || '-')}</td><td style="${cell}">${esc(r.subjects)}</td></tr>`,
+      ).join('')
+    : `<tr><td colspan="4" style="${cell};text-align:center;color:#6b7280">No exam routine for this student</td></tr>`
+  return `<table style="width:100%;border-collapse:collapse;font-size:inherit;line-height:1.25"><thead><tr><th style="${th}">Date</th><th style="${th}">Day</th><th style="${th}">Time</th><th style="${th}">Subject</th></tr></thead><tbody>${body}</tbody></table>`
 }
 
 // Position/appearance CSS for one element, as a {prop:value} map. mode 'print' → mm units; 'screen' → px.
@@ -157,6 +188,13 @@ export function elementBoxCss(el: CardElement, mode: 'print' | 'screen', pxPerMm
   if (el.bg) css['background'] = el.bg
   if (el.border) css['border'] = `${mode === 'print' ? '0.3mm' : `${Math.max(1, 0.3 * pxPerMm)}px`} solid ${el.border}`
   if (el.radius) css['border-radius'] = u(el.radius)
+  if (el.type === 'routine') {
+    // the fill colour is the table header, not the box; the table starts at the top and spans the width
+    delete css['background']
+    css['justify-content'] = 'flex-start'
+    css['align-items'] = 'stretch'
+    delete css['border']
+  }
   if (el.type === 'line') {
     css['background'] = el.color || '#000000'
     css['height'] = u(Math.max(el.h, 0.3))

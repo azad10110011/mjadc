@@ -105,9 +105,17 @@ export default function ExamControllerUploadResultPage() {
       { key: "total", label: "Total" },
       { key: "grade", label: "Grade" },
       { key: "gpa", label: "GPA" },
+      { key: "status", label: "Status" },
     );
     return cols;
   };
+
+  // Session 36: the Exam Controller may change only draft / submitted rows (approved / published are
+  // admin-only), and never a student the admin marked absent. The server skips those rows on save, so
+  // show them locked instead of letting a tick look saved.
+  // The server sends can_edit (same rule it uses on save); older servers don't, so fall back to the status.
+  const ecLocked = (s: any) =>
+    !!s.admin_absent || (s.can_edit !== undefined ? s.can_edit === false : s.status === "approved" || s.status === "published");
 
   const handleLoad = async () => {
     if (!year || !cls || !examName || !subject) return;
@@ -189,7 +197,7 @@ export default function ExamControllerUploadResultPage() {
         parts_data: s.partsData || {},
         absent_in: s.absentIn || [],
       }));
-      await api.post("/teacher/results/upload", {
+      const res: any = await api.post("/teacher/results/upload", {
         year,
         class: cls,
         exam_name: examName,
@@ -200,7 +208,13 @@ export default function ExamControllerUploadResultPage() {
         marks,
         as_ec: 1,
       });
-      alert("Results uploaded successfully");
+      // Session 36: say what the server really did — rows it skipped are NOT saved.
+      const d = res?.data || {};
+      let msg = `Results saved (${d.saved_count ?? 0} student(s)).`;
+      if (d.skipped_locked) msg += `\n\n${d.skipped_locked} row(s) were NOT changed: already approved / published. Only the admin can change them (or send the result back first).`;
+      if (d.skipped_absent) msg += `\n${d.skipped_absent} row(s) skipped: marked absent by the admin.`;
+      if (d.skipped_due) msg += `\n${d.skipped_due} row(s) skipped by the fee rule.`;
+      alert(msg);
       handleLoad();
     } catch (e: any) {
       alert(e.message);
@@ -329,11 +343,20 @@ export default function ExamControllerUploadResultPage() {
       name: s.name,
       student_group: s.student_group || "-",
     };
+    const locked = ecLocked(s);
     partConfigs.forEach((p) => {
       const config = p;
       const val = s.partsData?.[p.part_name] ?? 0;
       const absent = s.absentIn?.includes(p.part_name) ?? false;
       const isRed = absent || val < config.pass_mark || val > config.full_mark;
+      if (locked) {
+        row[p.part_name] = (
+          <span className={`text-sm ${isRed || s.admin_absent ? "font-medium text-red-600" : ""}`}>
+            {s.admin_absent || absent ? "A" : val}
+          </span>
+        );
+        return;
+      }
       row[p.part_name] = (
         <div className="flex items-center gap-1">
           <input
@@ -376,6 +399,13 @@ export default function ExamControllerUploadResultPage() {
       </span>
     );
     row.gpa = s.grade === "Absent" ? "Absent" : Number(s.gpa).toFixed(2);
+    row.status = s.admin_absent ? (
+      <span className="text-xs text-red-600">absent (admin) · locked</span>
+    ) : locked ? (
+      <span className="text-xs text-red-600">{s.status} · locked</span>
+    ) : (
+      <span className="text-xs text-gray-600">{s.status || "not saved"}</span>
+    );
     return row;
   });
 

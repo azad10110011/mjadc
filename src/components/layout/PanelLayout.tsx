@@ -179,6 +179,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
       { label: 'Teacher/Staff', href: '/p_Xk7mN/users/teacher-staff' },
       { label: 'Add Teacher/Staff', href: '/p_Xk7mN/users/teacher-staff/add' },
       { label: 'Students', href: '/p_Xk7mN/users/students' },
+      { label: 'Bulk Password Reset', href: '/p_Xk7mN/users/password-reset' },
       { label: 'User Permissions', href: '/p_Xk7mN/users/permissions' },
       { label: 'Dashboard Quick Access', href: '/p_Xk7mN/users/quick-access' },
       { label: 'Dashboard Profile Card', href: '/p_Xk7mN/users/profile-card' },

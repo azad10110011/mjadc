@@ -9,7 +9,7 @@ import { Button, Card, CardContent } from '@/components/ui'
 import { api } from '@/lib/api'
 import { ArrowUp, ArrowDown, X, Plus, Settings2, ChevronDown, RotateCcw, Save, Undo2, Move, Crosshair, MousePointerClick, Palette, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react'
 import { TranscriptSheet, type TranscriptData } from './TranscriptGenerator'
-import { BUILTIN_FIELDS, DEFAULT_TRANSCRIPT_CONFIG, ELEMENTS, MAX_SHIFT, elementDef, moveKey, fieldLabel, normalizeConfig, saveTranscriptConfig, type ElementKey, type ElementStyle, type TranscriptConfig } from './transcriptConfig'
+import { BOX_H, BOX_W, BUILTIN_FIELDS, CHIP_PARTS, FONTS, MARK_COLS, PART_FS, partLabel, type PartStyle, DEFAULT_TRANSCRIPT_CONFIG, ELEMENTS, MAX_SHIFT, elementDef, moveKey, fieldLabel, normalizeConfig, saveTranscriptConfig, type ElementKey, type ElementStyle, type TranscriptConfig } from './transcriptConfig'
 
 const SAMPLE: TranscriptData = {
   student_id: '273005', name: 'Sample Student', father_name: 'Father Name', mother_name: 'Mother Name',
@@ -65,8 +65,20 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
 
   const save = async () => {
     setBusy(true); setMsg(null)
-    try { await saveTranscriptConfig(draft); onSaved(); setMsg({ ok: true, text: 'Transcript settings saved — they apply to every transcript.' }) }
-    catch (e: unknown) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Save failed' }) }
+    try {
+      await saveTranscriptConfig(draft)
+      // Read it back: only report success when the server really holds the new design (2026-12-12).
+      const r = await api.get<{ data?: { setting_value?: string } }>(`/settings/transcript_config?t=${Date.now()}`)
+      let stored: TranscriptConfig | null = null
+      try { stored = normalizeConfig(JSON.parse(r.data?.setting_value || '{}')) } catch { stored = null }
+      if (!stored || JSON.stringify(stored) !== JSON.stringify(normalizeConfig(draft))) {
+        setMsg({ ok: false, text: 'The server did not keep the new design. Please refresh the page (Ctrl+F5) and save again; if it still fails, tell the developer.' })
+        return
+      }
+      onSaved()
+      setMsg({ ok: true, text: 'Transcript settings saved and checked — they apply to every transcript (press Generate again to redraw).' })
+    }
+    catch (e: unknown) { setMsg({ ok: false, text: `Not saved: ${e instanceof Error ? e.message : 'Save failed'}` }) }
     finally { setBusy(false) }
   }
 
@@ -79,8 +91,27 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
   const [seen, setSeen] = useState<{ color: string; bg: string }>({ color: '#000000', bg: '#ffffff' })
   // a single student-information row (Session 33c): key "f:<field key>", only position can change
   const [selField, setSelField] = useState<string | null>(null)
+  // ONE item (2026-12-12): a row's label / value, one GPA chip, one marks column — "fl:name", "chip:gpa", "col:subject" …
+  const [selSub, setSelSub] = useState<string | null>(null)
+  const [seenSub, setSeenSub] = useState<{ fs: number; color: string; bg: string }>({ fs: 13, color: '#000000', bg: '#ffffff' })
+  const pickSub = (k: string | null) => {
+    setSelSub(k)
+    const el = k ? previewRef.current?.querySelector<HTMLElement>(`[data-sub="${k.replace(/"/g, '')}"]`) : null
+    const probe = el && k?.startsWith('chip:') ? el.querySelector('b') || el : el
+    if (probe) {
+      const cs = getComputedStyle(probe)
+      setSeenSub({ fs: Math.round(parseFloat(cs.fontSize) * 2) / 2 || 13, color: rgbToHex(cs.color, '#000000'), bg: rgbToHex(getComputedStyle(el as HTMLElement).backgroundColor, '#ffffff') })
+    }
+  }
+  const setPart = (k: string, patch: Partial<PartStyle>) => setDraft((d) => {
+    const next: PartStyle = { ...(d.parts[k] || {}), ...patch }
+    for (const f of Object.keys(next) as (keyof PartStyle)[]) if (next[f] === undefined) delete next[f]
+    const parts = { ...d.parts }
+    if (Object.keys(next).length) parts[k] = next; else delete parts[k]
+    return { ...d, parts }
+  })
   const select = (k: ElementKey | null) => {
-    setSel(k); setSelField(null)
+    setSel(k); setSelField(null); setSelSub(null)
     const el = k ? previewRef.current?.querySelector<HTMLElement>(`[data-el="${k}"]`) : null
     const probe = k === 'thead' ? el?.querySelector('th') : k === 'tbody' ? el?.querySelector('td') : el
     if (probe) {
@@ -120,7 +151,8 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
       const f = k.slice(2)
       setDraft((d) => {
         const fieldPos = { ...d.fieldPos }
-        if (c(dx) || c(dy)) fieldPos[f] = { dx: c(dx), dy: c(dy) }; else delete fieldPos[f]
+        const keep = { ...(d.fieldPos[f]?.w ? { w: d.fieldPos[f].w } : {}), ...(d.fieldPos[f]?.h ? { h: d.fieldPos[f].h } : {}) }
+        if (c(dx) || c(dy) || keep.w || keep.h) fieldPos[f] = { dx: c(dx), dy: c(dy), ...keep }; else delete fieldPos[f]
         return { ...d, fieldPos }
       })
       return
@@ -138,6 +170,76 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
   const [draggingKey, setDraggingKey] = useState<string | null>(null)
   const selMove = selField || (sel ? moveKey(sel) : null)
   const selShift = selMove ? shiftOf(selMove) : { dx: 0, dy: 0 }
+
+  // ---- resize the selected part's BOX with the mouse (2026-12-12), like the admit card designer ----
+  // Drag the right edge (width), bottom edge (height) or corner (both). The text size does not change
+  // (that stays on the Font size slider); pictures fill their new box. Labels / values / information rows
+  // resize the information block, table parts the marks table.
+  // an information row (f:<field>) has its own box (2026-12-12): Name, Father's Name … each sized on its own
+  const boxKey: string | null = selField ? selField
+    : sel && ['label', 'value'].includes(sel) ? 'info'
+    : sel && ['thead', 'tbody', 'gpa'].includes(sel) ? 'marks' : sel
+  // what is measured: the picture itself for QR / photo (their part also holds a caption / frame)
+  const boxSelector = (k: string) => k === 'qr' ? '[data-el="qr"] .qr' : k === 'photo' ? '[data-el="photo"] .photo' : `[data-el="${k}"]`
+  // centred parts grow on both sides, so the edge moves half as far as the mouse: double the change
+  const CENTRED = new Set(['college', 'address', 'pill', 'exam', 'chip', 'marks', 'signs', 'logo'])
+  const [rbox, setRbox] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      const host = previewRef.current
+      const el = boxKey && host ? host.querySelector<HTMLElement>(boxSelector(boxKey)) : null
+      if (!host || !el || mode !== 'design') { setRbox(null); return }
+      const h = host.getBoundingClientRect(), b = el.getBoundingClientRect()
+      setRbox({ left: b.left - h.left, top: b.top - h.top, width: b.width, height: b.height })
+    })
+    return () => cancelAnimationFrame(id)
+  }, [boxKey, draft, PREVIEW_SCALE, mode, sample])
+  const boxOf = (k: string): { w?: number; h?: number } => k.startsWith('f:') ? draft.fieldPos[k.slice(2)] || {} : draft.styles[k as ElementKey] || {}
+  const setPartBox = (k: string, w: number | undefined, h: number | undefined) => {
+    const cw = (v: number | undefined) => v === undefined ? undefined : Math.round(Math.min(BOX_W[1], Math.max(BOX_W[0], v)))
+    const ch = (v: number | undefined) => v === undefined ? undefined : Math.round(Math.min(BOX_H[1], Math.max(BOX_H[0], v)))
+    if (k.startsWith('f:')) {
+      const f = k.slice(2)
+      setDraft((dd) => {
+        const cur = dd.fieldPos[f] || { dx: 0, dy: 0 }
+        const next: { dx: number; dy: number; w?: number; h?: number } = { dx: cur.dx, dy: cur.dy }
+        if (cw(w)) next.w = cw(w)
+        if (ch(h)) next.h = ch(h)
+        const fieldPos = { ...dd.fieldPos }
+        if (next.dx || next.dy || next.w || next.h) fieldPos[f] = next; else delete fieldPos[f]
+        return { ...dd, fieldPos }
+      })
+      return
+    }
+    const ek = k as ElementKey
+    setDraft((dd) => {
+      const next: ElementStyle = { ...(dd.styles[ek] || {}) }
+      if (w === undefined) delete next.w; else next.w = Math.round(Math.min(BOX_W[1], Math.max(BOX_W[0], w)))
+      if (h === undefined) delete next.h; else next.h = Math.round(Math.min(BOX_H[1], Math.max(BOX_H[0], h)))
+      const styles = { ...dd.styles }
+      if (Object.keys(next).length) styles[ek] = next; else delete styles[ek]
+      return { ...dd, styles }
+    })
+  }
+  const rdrag = useRef<{ x: number; y: number; w: number; h: number; dir: 'e' | 's' | 'se'; k: string; id: number } | null>(null)
+  const startResize = (e: React.PointerEvent<HTMLElement>, dir: 'e' | 's' | 'se') => {
+    if (!boxKey || !rbox) return
+    e.stopPropagation(); e.preventDefault()
+    rdrag.current = { x: e.clientX, y: e.clientY, w: rbox.width / PREVIEW_SCALE, h: rbox.height / PREVIEW_SCALE, dir, k: boxKey, id: e.pointerId }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+  const moveResize = (e: React.PointerEvent<HTMLElement>) => {
+    const d = rdrag.current
+    if (!d || d.id !== e.pointerId) return
+    e.stopPropagation()
+    const m = CENTRED.has(d.k) ? 2 : 1
+    const cur = boxOf(d.k)
+    const w = d.dir === 's' ? cur.w : d.w + (m * (e.clientX - d.x)) / PREVIEW_SCALE
+    const h = d.dir === 'e' ? cur.h : d.h + (e.clientY - d.y) / PREVIEW_SCALE
+    setPartBox(d.k, w, h)
+  }
+  const boxStyle = boxKey ? boxOf(boxKey) : {}
+  const boxLabel = () => rbox ? `${Math.round(rbox.width / PREVIEW_SCALE)} × ${Math.round(rbox.height / PREVIEW_SCALE)} px` : ''
 
   // ---- drag the watermark in the preview (Session 85) ----
   // Positions are % of the transcript frame, so they print the same at any scale.
@@ -206,7 +308,7 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
                     ))}
                   </div>
                 )}
-                <p className="mt-1.5 text-xs text-gray-500">Academic Session comes from the custom field “Session”. HSC Batch is the batch year.</p>
+                <p className="mt-1.5 text-xs text-gray-500">Session comes from the custom field “Session”. HSC Batch is the batch year.</p>
               </section>
 
               {/* ---- blocks ---- */}
@@ -224,25 +326,65 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
               {/* ---- design each part ---- */}
               <section className="rounded-lg border border-blue-200 bg-blue-50/40 p-3">
                 <h4 className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-gray-800"><Palette className="h-4 w-4 text-blue-700" /> Design each part</h4>
-                <p className="mb-3 text-xs text-gray-600">Click any part in the preview (or choose it below), then change its font size, size and colours. <b>Drag</b> a part in the preview to move it — each student-information row (Name, Father’s Name…) moves on its own.</p>
+                <p className="mb-3 text-xs text-gray-600">Click any part in the preview (or choose it below), then change its font size, font, bold / italic and colours; drag its blue edges to change its box size. <b>Drag</b> a part in the preview to move it — each student-information row (Name, Father’s Name…) moves on its own.</p>
                 <select aria-label="Part to design" value={sel || ''} onChange={(e) => { setMode('design'); select((e.target.value || null) as ElementKey | null) }}
                   className="mb-3 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
                   <option value="">— Choose a part —</option>
                   {ELEMENTS.map((el) => <option key={el.key} value={el.key}>{el.label}{draft.styles[el.key] ? '  •  changed' : ''}</option>)}
                 </select>
+                <select aria-label="Single item to design" value={selSub || ''}
+                  onChange={(e) => {
+                    const k = e.target.value
+                    setMode('design')
+                    if (!k) { setSelSub(null); return }
+                    if (k.startsWith('fl:') || k.startsWith('fv:')) { setSel(null); setSelField(`f:${k.slice(3)}`) }
+                    else select(k.startsWith('chip:') ? 'chip' : ['col:gpa', 'col:gpa_wo'].includes(k) ? 'gpa' : 'tbody')
+                    setTimeout(() => pickSub(k), 0)
+                  }}
+                  className="mb-3 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
+                  <option value="">— Or one single item (a row&apos;s label / value, a GPA chip, a marks column) —</option>
+                  <optgroup label="Student information">
+                    {draft.fields.flatMap((f) => [`fl:${f}`, `fv:${f}`]).map((k) => <option key={k} value={k}>{partLabel(k)}{draft.parts[k] ? '  •  changed' : ''}</option>)}
+                  </optgroup>
+                  <optgroup label="GPA / Grade / Position">
+                    {CHIP_PARTS.map((c) => <option key={c.key} value={c.key}>{c.label}{draft.parts[c.key] ? '  •  changed' : ''}</option>)}
+                  </optgroup>
+                  <optgroup label="Marks table">
+                    {MARK_COLS.map((c) => <option key={c.key} value={c.key}>{c.label}{draft.parts[c.key] ? '  •  changed' : ''}</option>)}
+                  </optgroup>
+                </select>
                 {selField ? (
                   <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-3">
                     <p className="text-sm font-semibold text-blue-800">{fieldLabel(selField.slice(2))} <span className="font-normal text-gray-500">— information row</span></p>
                     <PosRow label="Position" shift={selShift} onSet={(dx, dy) => setShift(selField, dx, dy)} />
-                    <p className="text-xs text-gray-500">Drag this row in the preview to move it on its own. Font size and colour are shared by all rows:</p>
+                    <p className="text-xs text-gray-500">Drag this row in the preview to move it on its own; drag its blue edges / corner to change this row&apos;s box size.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" size="sm" variant={selSub === `fl:${selField.slice(2)}` ? 'primary' : 'secondary'} onClick={() => pickSub(`fl:${selField.slice(2)}`)}>This row&apos;s label</Button>
+                      <Button type="button" size="sm" variant={selSub === `fv:${selField.slice(2)}` ? 'primary' : 'secondary'} onClick={() => pickSub(`fv:${selField.slice(2)}`)}>This row&apos;s value</Button>
+                    </div>
+                    {selSub && (selSub.startsWith('fl:') || selSub.startsWith('fv:')) && (
+                      <PartEditor k={selSub} st={draft.parts[selSub] || {}} seen={seenSub} onChange={(p) => setPart(selSub, p)} onReset={() => setPart(selSub, { fs: undefined, color: undefined, bg: undefined, bold: undefined, italic: undefined, font: undefined })} />
+                    )}
+                    <p className="text-xs text-gray-500">Or style all rows together:</p>
                     <div className="flex flex-wrap gap-2">
                       <Button type="button" size="sm" variant="secondary" onClick={() => select('label')}>Style all labels</Button>
                       <Button type="button" size="sm" variant="secondary" onClick={() => select('value')}>Style all values</Button>
+                      {boxStyle.w || boxStyle.h ? (
+                        <Button type="button" size="sm" variant="secondary" onClick={() => setPartBox(selField, undefined, undefined)}>
+                          <RotateCcw className="mr-1 h-3.5 w-3.5" /> Reset box size
+                        </Button>
+                      ) : null}
                       <Button type="button" size="sm" variant="ghost" onClick={() => select(null)}>Done</Button>
                     </div>
                   </div>
                 ) : selDef && sel ? (
                   <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-3">
+                    {selSub && (selSub.startsWith('chip:') || selSub.startsWith('col:')) && (
+                      <>
+                        <PartEditor k={selSub} st={draft.parts[selSub] || {}} seen={seenSub} bg onChange={(p) => setPart(selSub, p)} onReset={() => setPart(selSub, { fs: undefined, color: undefined, bg: undefined, bold: undefined, italic: undefined, font: undefined })} />
+                        <p className="text-xs text-gray-500">Below: the whole part (every item of it).</p>
+                      </>
+                    )}
                     <p className="text-sm font-semibold text-blue-800">{selDef.label}</p>
                     {selDef.fs && (
                       <label className="block text-sm">
@@ -270,7 +412,22 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
                           <input type="checkbox" checked={selStyle.bold ?? selDef.bold} onChange={(e) => setStyle({ bold: e.target.checked })} /> <b>Bold</b>
                         </label>
                       )}
+                      {selDef.fs && (
+                        <label className="flex items-center gap-1.5 text-sm text-gray-700">
+                          <input type="checkbox" checked={!!selStyle.italic} onChange={(e) => setStyle({ italic: e.target.checked || undefined })} /> <i>Italic</i>
+                        </label>
+                      )}
                     </div>
+                    {selDef.fs && (
+                      <label className="block text-sm">
+                        <span className="text-gray-700">Font</span>
+                        <select value={selStyle.font || ''} onChange={(e) => setStyle({ font: e.target.value || undefined })} aria-label="Font"
+                          className="mt-1 block w-full rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-sm">
+                          <option value="">Default (same as the transcript)</option>
+                          {FONTS.map((f) => <option key={f.key} value={f.key} style={{ fontFamily: f.stack }}>{f.label}</option>)}
+                        </select>
+                      </label>
+                    )}
                     {selMove && (
                       <PosRow label="Position" shift={selShift} onSet={(dx, dy) => setShift(selMove, dx, dy)}
                         note={selMove !== sel ? `moves the ${selMove === 'info' ? 'whole information block' : 'marks table'}` : undefined} />
@@ -280,20 +437,25 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
                         onClick={() => setDraft((d) => { const styles = { ...d.styles }; delete styles[sel]; return { ...d, styles } })}>
                         <RotateCcw className="mr-1 h-3.5 w-3.5" /> Default for this part
                       </Button>
+                      {boxKey && (boxStyle.w || boxStyle.h) ? (
+                        <Button type="button" size="sm" variant="secondary" onClick={() => setPartBox(boxKey, undefined, undefined)}>
+                          <RotateCcw className="mr-1 h-3.5 w-3.5" /> Reset box size
+                        </Button>
+                      ) : null}
                       <Button type="button" size="sm" variant="ghost" onClick={() => select(null)}>Done</Button>
                     </div>
                   </div>
                 ) : (
                   <p className="flex items-center gap-1.5 text-xs text-gray-500"><MousePointerClick className="h-4 w-4" /> No part selected.</p>
                 )}
-                {(changedCount > 0 || Object.keys(draft.fieldPos).length > 0) && (
+                {(changedCount > 0 || Object.keys(draft.fieldPos).length > 0 || Object.keys(draft.parts).length > 0) && (
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600">
                     <span>{changedCount} part{changedCount === 1 ? '' : 's'} changed{Object.keys(draft.fieldPos).length ? ` · ${Object.keys(draft.fieldPos).length} information row${Object.keys(draft.fieldPos).length === 1 ? '' : 's'} moved` : ''}</span>
                     <span className="flex gap-3">
                       {Object.keys(draft.fieldPos).length > 0 && (
-                        <button type="button" className="font-medium text-red-600 hover:underline" onClick={() => setDraft((d) => ({ ...d, fieldPos: {} }))}>Reset row positions</button>
+                        <button type="button" className="font-medium text-red-600 hover:underline" onClick={() => setDraft((d) => ({ ...d, fieldPos: {} }))}>Reset rows (position &amp; size)</button>
                       )}
-                      <button type="button" className="font-medium text-red-600 hover:underline" onClick={() => setDraft((d) => ({ ...d, styles: {}, fieldPos: {} }))}>Reset all parts</button>
+                      <button type="button" className="font-medium text-red-600 hover:underline" onClick={() => setDraft((d) => ({ ...d, styles: {}, fieldPos: {}, parts: {} }))}>Reset all parts</button>
                     </span>
                   </div>
                 )}
@@ -369,7 +531,9 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
                   const hit = row ? null : target.closest('[data-el]')?.getAttribute('data-el') as ElementKey | null
                   if (!row && !hit) return
                   e.preventDefault()
+                  const sub = target.closest('[data-sub]')?.getAttribute('data-sub') || null
                   if (row) { setSel(null); setSelField(row) } else select(hit)
+                  pickSub(sub)
                   const key = row || moveKey(hit as string), cur = shiftOf(key)
                   drag.current = { key, x: e.clientX, y: e.clientY, dx: cur.dx, dy: cur.dy, moved: false, id: e.pointerId }
                   e.currentTarget.setPointerCapture(e.pointerId)
@@ -385,11 +549,45 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
                 onPointerUp={() => { drag.current = null; setDraggingKey(null) }}
                 onPointerCancel={() => { drag.current = null; setDraggingKey(null) }}>
                 {mode === 'design' && (
-                  <style>{`.ts-design{touch-action:none;user-select:none}.ts-design img{-webkit-user-drag:none}.ts-design [data-el]{cursor:${draggingKey ? 'grabbing' : 'grab'}}.ts-design [data-el]:hover{outline:2px dashed rgba(37,99,235,.55);outline-offset:1px}${sel ? `.ts-design [data-el="${sel}"]{outline:3px solid #2563eb !important;outline-offset:2px}` : ''}${selField ? `.ts-design [data-el="${selField.replace(/"/g, '')}"]{outline:3px solid #2563eb !important;outline-offset:2px}` : ''}${selMove && selMove !== sel && !selField ? `.ts-design [data-el="${selMove}"]{outline:2px dashed #2563eb;outline-offset:3px}` : ''}`}</style>
+                  <style>{`.ts-design{touch-action:none;user-select:none}.ts-design img{-webkit-user-drag:none}.ts-design [data-el]{cursor:${draggingKey ? 'grabbing' : 'grab'}}.ts-design [data-el]:hover{outline:2px dashed rgba(37,99,235,.55);outline-offset:1px}${sel ? `.ts-design [data-el="${sel}"]{outline:3px solid #2563eb !important;outline-offset:2px}` : ''}${selField ? `.ts-design [data-el="${selField.replace(/"/g, '')}"]{outline:3px solid #2563eb !important;outline-offset:2px}` : ''}${selSub ? `.ts-design [data-sub="${selSub.replace(/"/g, '')}"]{outline:2px solid #f59e0b !important;outline-offset:-1px}` : ''}${selMove && selMove !== sel && !selField ? `.ts-design [data-el="${selMove}"]{outline:2px dashed #2563eb;outline-offset:3px}` : ''}`}</style>
                 )}
                 <div style={{ width: '210mm', transform: `scale(${PREVIEW_SCALE})`, transformOrigin: 'top left' }}>
                   <TranscriptSheet t={sample || SAMPLE} logoSrc={logoSrc} config={draft} qr={draft.show.qr ? PREVIEW_QR : undefined} />
                 </div>
+                {mode === 'design' && rbox && boxKey && (
+                  <>
+                    <div className="pointer-events-none absolute z-10 border border-blue-500"
+                      style={{ left: rbox.left, top: rbox.top, width: rbox.width, height: rbox.height }} />
+                    <span className="pointer-events-none absolute z-10 whitespace-nowrap rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium text-white shadow"
+                      style={{ left: rbox.left + rbox.width + 18, top: rbox.top + rbox.height + 2 }}>{boxLabel()}</span>
+                    {(() => {
+                      // edge handles stay inside the box's middle (shorter on thin parts like one information row),
+                      // the corner sits just outside the box, so the three never overlap
+                      const eh = Math.max(6, Math.min(20, rbox.height - 6)), sw = Math.max(6, Math.min(20, rbox.width - 6))
+                      return ([
+                        ['e', 'Resize width', 'cursor-ew-resize', rbox.left + rbox.width - 5, rbox.top + (rbox.height - eh) / 2, 10, eh],
+                        ['s', 'Resize height', 'cursor-ns-resize', rbox.left + (rbox.width - sw) / 2, rbox.top + rbox.height - 5, sw, 10],
+                        ['se', 'Resize the selected part — drag, or use arrow keys', 'cursor-nwse-resize', rbox.left + rbox.width + 2, rbox.top + rbox.height + 2, 13, 13],
+                      ] as const)
+                    })().map(([dir, label, cls, x, y, w, h]) => (
+                      <div key={dir} role="slider" tabIndex={dir === 'se' ? 0 : -1} aria-label={label} title={label}
+                        aria-valuenow={Math.round((dir === 's' ? rbox.height : rbox.width) / PREVIEW_SCALE)}
+                        className={`absolute z-10 rounded-sm border-2 border-white bg-blue-600 shadow outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${cls}`}
+                        style={{ left: x, top: y, width: w, height: h, touchAction: 'none' }}
+                        onPointerDown={(e) => startResize(e, dir)}
+                        onPointerMove={moveResize}
+                        onPointerUp={(e) => { e.stopPropagation(); rdrag.current = null }}
+                        onPointerCancel={() => { rdrag.current = null }}
+                        onKeyDown={(e) => {
+                          const k: Record<string, [number, number]> = { ArrowRight: [2, 0], ArrowLeft: [-2, 0], ArrowDown: [0, 2], ArrowUp: [0, -2] }
+                          if (!k[e.key] || !boxKey) return
+                          e.preventDefault()
+                          const w0 = rbox.width / PREVIEW_SCALE, h0 = rbox.height / PREVIEW_SCALE
+                          setPartBox(boxKey, k[e.key][0] ? w0 + k[e.key][0] : boxStyle.w, k[e.key][1] ? h0 + k[e.key][1] : boxStyle.h)
+                        }} />
+                    ))}
+                  </>
+                )}
                 {/* drag layer: press anywhere to move the logo centre there, drag to fine-tune;
                     arrow keys nudge it 1 % (Shift = 5 %) */}
                 {mode === 'watermark' && <div
@@ -421,7 +619,7 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
               </div>
               </div>
               <p className="mt-1 text-center text-[11px] text-gray-500">
-                {mode === 'design' ? 'Click a part to change it · drag a part to move it' : 'Drag the logo · or click where it should go · arrow keys nudge'}
+                {mode === 'design' ? 'Click a part to change it · drag a part to move it · drag the blue edges / corner to change its box size' : 'Drag the logo · or click where it should go · arrow keys nudge'}
               </p>
             </div>
           </div>
@@ -453,6 +651,45 @@ function PosRow({ label, shift, onSet, note }: { label: string; shift: { dx: num
         <button type="button" disabled={!shift.dx && !shift.dy} onClick={() => onSet(0, 0)}
           className="rounded border border-gray-300 bg-white px-2 text-xs hover:bg-gray-100 disabled:opacity-40">Reset position</button>
       </span>
+    </div>
+  )
+}
+
+/** Editor for ONE item: font size, font, bold, italic, text colour (and background for chips / table cells). */
+function PartEditor({ k, st, seen, bg, onChange, onReset }: {
+  k: string; st: PartStyle; seen: { fs: number; color: string; bg: string }; bg?: boolean
+  onChange: (p: Partial<PartStyle>) => void; onReset: () => void
+}) {
+  const fs = st.fs ?? seen.fs
+  return (
+    <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50/60 p-2.5">
+      <p className="text-sm font-semibold text-amber-900">Only this: {partLabel(k)}</p>
+      <label className="block text-sm">
+        <span className="flex justify-between text-gray-700"><span>Font size</span><b>{fs} px{st.fs === undefined ? ' (as now)' : ''}</b></span>
+        <input type="range" min={PART_FS[0]} max={PART_FS[1]} step={0.5} value={fs} aria-label="Item font size"
+          onChange={(e) => onChange({ fs: Number(e.target.value) })} className="mt-1 w-full accent-amber-600" />
+      </label>
+      <label className="block text-sm">
+        <span className="text-gray-700">Font</span>
+        <select value={st.font || ''} onChange={(e) => onChange({ font: e.target.value || undefined })} aria-label="Item font"
+          className="mt-1 block w-full rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-sm">
+          <option value="">Same as the part</option>
+          {FONTS.map((f) => <option key={f.key} value={f.key} style={{ fontFamily: f.stack }}>{f.label}</option>)}
+        </select>
+      </label>
+      <div className="flex flex-wrap items-center gap-4">
+        <ColorField label="Text colour" value={st.color} shown={seen.color} onChange={(v) => onChange({ color: v })} />
+        {bg && <ColorField label="Background" value={st.bg} shown={seen.bg} onChange={(v) => onChange({ bg: v })} />}
+        <label className="flex items-center gap-1.5 text-sm text-gray-700">
+          <input type="checkbox" aria-label="Item bold" checked={st.bold ?? false} onChange={(e) => onChange({ bold: e.target.checked })} /> <b>Bold</b>
+        </label>
+        <label className="flex items-center gap-1.5 text-sm text-gray-700">
+          <input type="checkbox" aria-label="Item italic" checked={!!st.italic} onChange={(e) => onChange({ italic: e.target.checked || undefined })} /> <i>Italic</i>
+        </label>
+        {Object.keys(st).length > 0 && (
+          <button type="button" onClick={onReset} className="text-xs font-medium text-red-600 hover:underline">Reset this item</button>
+        )}
+      </div>
     </div>
   )
 }

@@ -205,7 +205,10 @@ export default function AdminResultsPage() {
     setSaving(true)
     try {
       const marks = students
-        .filter((s) => (Object.values(s.partsData) as number[]).some((v) => Number(v) > 0))
+        // Save a student who has any mark, any Absent tick, or an existing result. A fully-absent student
+        // has all marks 0, and the old "any mark > 0" rule silently dropped them, so the absence never saved.
+        .filter((s) => (Object.values(s.partsData) as number[]).some((v) => Number(v) > 0)
+          || (s.absent_in || []).length > 0 || !!s.result_id)
         .map((s) => ({
           student_id: s.student_id,
           parts_data: s.partsData,
@@ -342,9 +345,17 @@ export default function AdminResultsPage() {
 
   const listRows = results.map((r) => {
     let marksStr = ''
-    if (r.parts_data) {
-      marksStr = Object.entries(r.parts_data)
-        .map(([k, v]) => `${k.toUpperCase()}: ${v}`)
+    // The list API sends parts_data / absent_in as raw JSON text; parse it (Object.entries on the text
+    // printed it letter by letter: "0: {, 1: \", …").
+    const asJson = (v: unknown) => {
+      if (typeof v !== 'string') return v
+      try { return JSON.parse(v) } catch { return null }
+    }
+    const pd = asJson(r.parts_data)
+    const absentList: string[] = Array.isArray(asJson(r.absent_in)) ? (asJson(r.absent_in) as string[]) : []
+    if (pd && typeof pd === 'object' && !Array.isArray(pd) && Object.keys(pd).length) {
+      marksStr = Object.entries(pd as Record<string, unknown>)
+        .map(([k, v]) => `${k.toUpperCase()}: ${absentList.includes(k) ? 'A' : v}`)
         .join(', ')
     } else {
       const parts = []

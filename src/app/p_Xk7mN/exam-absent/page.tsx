@@ -9,7 +9,7 @@ import { PanelLayout } from '@/components/layout'
 import { Button, Card, CardContent, Select, Input } from '@/components/ui'
 import { api } from '@/lib/api'
 import { useExamNames } from '@/lib/catalog'
-import { Search, UserX, Trash2, Loader2 } from 'lucide-react'
+import { Search, UserX, UserCheck, Loader2 } from 'lucide-react'
 
 interface PickRow { id: number; student_id: string; name: string; section?: string; student_group?: string; mobile?: string; father_name?: string; has_due?: boolean; exam_due?: number | null; tuition_due?: number | null; is_absent?: boolean }
 interface AbsentRow { id: number; subject: string; note?: string | null; student_db_id: number; student_id: string; name: string; section?: string; father_name?: string }
@@ -46,6 +46,9 @@ export default function ExamAbsentPage() {
   const [group, setGroup] = useState('')
   const [rows, setRows] = useState<PickRow[]>([])
   const [absents, setAbsents] = useState<AbsentRow[]>([])
+  const [codes, setCodes] = useState('') // quick add: Student IDs, comma / space / new line separated
+  const [codesNote, setCodesNote] = useState('')
+  const [absentQ, setAbsentQ] = useState('') // search inside the "Already absent" list
   const [sel, setSel] = useState<Set<number>>(new Set())
   const [note, setNote] = useState('')
   const [loading, setLoading] = useState(false)
@@ -101,22 +104,65 @@ export default function ExamAbsentPage() {
   const toggle = (id: number) => setSel((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
   const selectable = useMemo(() => rows.filter((r) => !r.is_absent), [rows])
 
+  const codeList = codes.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean)
+  // Mark absent by typed Student IDs, in the subject chosen above (a single subject or All subjects).
+  const markAbsentByIds = async () => {
+    if (!examName) { setMsg({ ok: false, text: 'Choose year, class and exam first.' }); return }
+    if (!subject) { setMsg({ ok: false, text: 'Choose a subject (or All subjects) above.' }); return }
+    if (!codeList.length) { setMsg({ ok: false, text: 'Type at least one Student ID.' }); return }
+    const where = subject === ALL_SUBJECTS ? 'ALL subjects' : subject
+    if (!window.confirm(`Mark ${codeList.length} student ID(s) ABSENT in ${where} of ${examName} (${cls}, ${year})?`)) return
+    setBusy(true); setMsg(null)
+    try {
+      const r = await api.post<{ message: string; data: { not_found: string[] } }>('/admin/exam-absents', { year, class: cls, exam_name: examName, subject, student_codes: codeList, note: codesNote })
+      const nf = r.data?.not_found || []
+      setCodes(nf.join(', ')) // keep only the IDs that were not found, so they can be corrected
+      await loadStudents() // clears the message, so set it after
+      setMsg({ ok: nf.length === 0, text: r.message })
+    } catch (e: unknown) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed' }) }
+    finally { setBusy(false) }
+  }
   const markAbsent = async () => {
     if (!subject) { setMsg({ ok: false, text: 'Choose a subject.' }); return }
     if (!sel.size) { setMsg({ ok: false, text: 'Select at least one student.' }); return }
     setBusy(true); setMsg(null)
     try {
       const r = await api.post<{ message: string }>('/admin/exam-absents', { year, class: cls, exam_name: examName, subject, student_ids: [...sel], note })
-      setMsg({ ok: true, text: r.message }); setSel(new Set()); await loadStudents()
+      setSel(new Set()); await loadStudents(); setMsg({ ok: true, text: r.message })
+    } catch (e: unknown) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed' }) }
+    finally { setBusy(false) }
+  }
+  // Rows of the "Already absent" list that match the search (ID, name, subject, note, father's name).
+  const shownAbsents = useMemo(() => {
+    const s = absentQ.trim().toLowerCase()
+    if (!s) return absents
+    return absents.filter((a) => `${a.student_id} ${a.name} ${a.subject} ${a.note || ''} ${a.father_name || ''}`.toLowerCase().includes(s))
+  }, [absents, absentQ])
+  // Mark only the rows found by the search present, each in its own subject.
+  const markShownPresent = async () => {
+    if (!shownAbsents.length) return
+    if (!window.confirm(`Mark the ${shownAbsents.length} absence(s) found by the search as PRESENT? Marks can then be entered.`)) return
+    setBusy(true); setMsg(null)
+    try {
+      const bySubj = new Map<string, number[]>()
+      shownAbsents.forEach((a) => { if (a.student_db_id) bySubj.set(a.subject, [...(bySubj.get(a.subject) || []), a.student_db_id]) })
+      for (const [subj, ids] of bySubj) {
+        await api.delete('/admin/exam-absents', { year, class: cls, exam_name: examName, subject: subj, student_ids: [...new Set(ids)] })
+      }
+      const n = shownAbsents.length; setAbsentQ(''); await loadStudents()
+      setMsg({ ok: true, text: `Marked present (${n}) — marks can now be entered for them.` })
     } catch (e: unknown) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed' }) }
     finally { setBusy(false) }
   }
   const removeAbsent = async (ids: number[], subj: string = subject) => {
     if (!ids.length) return
+    const who = ids.length === 1 ? 'this student' : `${ids.length} students`
+    const where = subj === ALL_SUBJECTS ? 'every subject of this exam' : subj
+    if (!window.confirm(`Mark ${who} as PRESENT in ${where}? Marks can then be entered.`)) return
     setBusy(true); setMsg(null)
     try {
       await api.delete('/admin/exam-absents', { year, class: cls, exam_name: examName, subject: subj, student_ids: ids })
-      setMsg({ ok: true, text: 'Removed from the absent list.' }); await loadStudents()
+      await loadStudents(); setMsg({ ok: true, text: 'Marked present — marks can now be entered for them.' })
     } catch (e: unknown) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed' }) }
     finally { setBusy(false) }
   }
@@ -179,6 +225,28 @@ export default function ExamAbsentPage() {
           </CardContent>
         </Card>
 
+        <Card>
+          <CardContent className="space-y-3 pt-6">
+            <div>
+              <h3 className="font-semibold text-gray-900">Mark absent by Student ID</h3>
+              <p className="text-sm text-gray-500">
+                Type or paste Student IDs (comma, space or one per line). They are marked absent in{' '}
+                <b>{!subject ? 'the subject chosen above' : subject === ALL_SUBJECTS ? 'ALL subjects' : subject}</b>
+                {examName ? ` of ${examName} (${cls}, ${year})` : ''}. Pick &ldquo;All subjects&rdquo; or one subject in the Subject box above.
+              </p>
+            </div>
+            <textarea value={codes} onChange={(e) => setCodes(e.target.value)} rows={2} aria-label="Student IDs to mark absent"
+              placeholder="e.g. 271001, 271002, 271015" className={`${inputCls} h-auto w-full py-2`} />
+            <div className="flex flex-wrap items-end gap-3">
+              <input value={codesNote} onChange={(e) => setCodesNote(e.target.value)} placeholder="Note (optional)" aria-label="Note for these absences"
+                className={`${inputCls} min-w-[200px] flex-1`} />
+              <Button onClick={markAbsentByIds} disabled={busy || !subject || !codeList.length}>
+                <UserX className="mr-1 h-4 w-4" />Mark {codeList.length || ''} absent{subject === ALL_SUBJECTS ? ' (all subjects)' : ''}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
         {rows.length > 0 && (
           <Card>
             <CardContent className="space-y-3 pt-6">
@@ -226,24 +294,41 @@ export default function ExamAbsentPage() {
         {subject && absents.length > 0 && (
           <Card>
             <CardContent className="space-y-3 pt-6">
-              <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-gray-900">Already absent {subject === ALL_SUBJECTS ? '(all subjects)' : `in ${subject}`} <span className="text-sm font-normal text-gray-500">({absents.length})</span></h3>
-                <Button size="sm" variant="outline" onClick={() => removeAbsent([...new Set(absents.map((a) => a.student_db_id).filter(Boolean))])} disabled={busy}>
-                  Remove all
-                </Button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-semibold text-gray-900">Already absent {subject === ALL_SUBJECTS ? '(all subjects)' : `in ${subject}`} <span className="text-sm font-normal text-gray-500">({absentQ.trim() ? `${shownAbsents.length} of ${absents.length}` : absents.length})</span></h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                    <input value={absentQ} onChange={(e) => setAbsentQ(e.target.value)} aria-label="Find in absent list"
+                      placeholder={subject === ALL_SUBJECTS ? 'Find: ID, name, subject…' : 'Find: ID, name, note…'}
+                      className="w-56 rounded-lg border border-gray-300 py-1.5 pl-8 pr-2 text-sm" />
+                  </div>
+                  {absentQ.trim() ? (
+                    <Button size="sm" variant="outline" onClick={markShownPresent} disabled={busy || !shownAbsents.length}>
+                      <UserCheck className="mr-1 h-4 w-4" />Mark found present ({shownAbsents.length})
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="outline" onClick={() => removeAbsent([...new Set(absents.map((a) => a.student_db_id).filter(Boolean))])} disabled={busy}>
+                      <UserCheck className="mr-1 h-4 w-4" />Mark all present
+                    </Button>
+                  )}
+                </div>
               </div>
               <div className="overflow-auto rounded-lg border border-gray-200">
                 <table className="w-full text-sm">
                   <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500"><tr><th className="px-3 py-2">Student</th>{subject === ALL_SUBJECTS && <th className="px-3 py-2">Subject</th>}<th className="px-3 py-2">Note</th><th className="px-3 py-2"></th></tr></thead>
                   <tbody className="divide-y divide-gray-100">
-                    {absents.map((a) => (
+                    {shownAbsents.length === 0 && (
+                      <tr><td colSpan={4} className="px-3 py-4 text-center text-gray-500">No absent student matches &ldquo;{absentQ}&rdquo;.</td></tr>
+                    )}
+                    {shownAbsents.map((a) => (
                       <tr key={a.id}>
                         <td className="px-3 py-2"><span className="font-medium text-gray-900">{a.name}</span><span className="block text-xs text-gray-500">{a.student_id}</span></td>
                         {subject === ALL_SUBJECTS && <td className="px-3 py-2 text-gray-700">{a.subject}</td>}
                         <td className="px-3 py-2 text-gray-600">{a.note || '—'}</td>
                         <td className="px-3 py-2 text-right">
-                          <Button size="sm" variant="ghost" onClick={() => removeAbsent([a.student_db_id], a.subject)}>
-                            <Trash2 className="h-4 w-4 text-red-600" />
+                          <Button size="sm" variant="outline" onClick={() => removeAbsent([a.student_db_id], a.subject)} disabled={busy}>
+                            <UserCheck className="mr-1 h-4 w-4 text-green-600" />Mark present
                           </Button>
                         </td>
                       </tr>

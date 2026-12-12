@@ -123,7 +123,7 @@ function TranscriptResult({ t }: { t: TranscriptData & Record<string, any> }) {
   const rows: [string, string][] = [
     ["Father's Name", t.father_name || 'N/A'], ["Mother's Name", t.mother_name || 'N/A'],
     ['Class', t.class], ['Group', t.group || 'N/A'],
-    ['Academic Session', t.academic_session || 'N/A'], ['Exam', `${t.exam_name} ${t.year}`],
+    ['Session', t.academic_session || 'N/A'], ['Exam', `${t.exam_name} ${t.year}`],
   ]
   return (
     <div className="space-y-4">

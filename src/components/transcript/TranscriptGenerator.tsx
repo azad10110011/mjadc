@@ -15,7 +15,7 @@ import { useExamNames, useGroupOptions } from '@/lib/catalog'
 import { api, UPLOAD_BASE } from '@/lib/api'
 import { photoUrl } from '@/lib/photo'
 import { Printer, ShieldCheck } from 'lucide-react'
-import { DEFAULT_TRANSCRIPT_CONFIG, elementVars, infoRows, useTranscriptConfig, type TranscriptConfig } from './transcriptConfig'
+import { DEFAULT_TRANSCRIPT_CONFIG, elementVars, infoRows, partCss, useTranscriptConfig, type TranscriptConfig } from './transcriptConfig'
 import { TranscriptSettings } from './TranscriptSettings'
 import { DocDesignPanel } from '@/components/docdesign/DocDesignPanel'
 import { DocDesign, DOC_DESIGN_DEFAULTS, docDesignVars } from '@/lib/docDesign'
@@ -286,6 +286,9 @@ export function TranscriptGenerator({ role, title }: Props) {
 }
 
 /** One A4 transcript sheet. Also reused by the public verify page (without QR). */
+/** marks-table part columns (CQ, MCQ, Prac., Total) → their single-item style key (2026-12-12) */
+const MARK_SUB = ['col:cq', 'col:mcq', 'col:prac', 'col:total']
+
 export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CONFIG, design = DOC_DESIGN_DEFAULTS.transcript }: { t: TranscriptData; logoSrc: string; qr?: string; config?: TranscriptConfig; design?: DocDesign }) {
   const show = config.show
   if (!show.qr) qr = undefined
@@ -345,10 +348,16 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
               const pos = config.fieldPos?.[fkey]
               return (
               <div key={fkey} className="info-item" data-el={`f:${fkey}`}
-                style={pos ? { translate: `${pos.dx}px ${pos.dy}px` } : undefined}>
-                <span className="label" data-el="label">{label}</span>
-                <span className="colon">:</span>
-                <span className="value" data-el="value">{value}</span>
+                style={pos ? {
+                  translate: `${pos.dx}px ${pos.dy}px`,
+                  // this row's own box size (2026-12-12): text wraps inside it, font size unchanged
+                  ...(pos.w ? { width: `${pos.w}px`, maxWidth: 'none' } : {}),
+                  ...(pos.h ? { height: `${pos.h}px` } : {}),
+                  ...(pos.w || pos.h ? { boxSizing: 'border-box' as const } : {}),
+                } : undefined}>
+                <span className="label" data-el="label" data-sub={`fl:${fkey}`} style={partCss(config, `fl:${fkey}`)}>{label}</span>
+                <span className="colon" style={partCss(config, `fl:${fkey}`, ['fs', 'color', 'bold', 'font'])}>:</span>
+                <span className="value" data-el="value" data-sub={`fv:${fkey}`} style={partCss(config, `fv:${fkey}`)}>{value}</span>
               </div>
               )
             })}
@@ -370,9 +379,15 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
 
         {show.summary && (
           <div className="summary" data-el="chip">
-            <div className="chip main"><span>GPA</span><b>{t.overall_gpa.toFixed(2)}</b></div>
-            <div className="chip main"><span>Letter Grade</span><b>{t.overall_grade}</b></div>
-            {show.position && <div className="chip"><span>Position</span><b>{t.position ?? '–'}</b></div>}
+            {([['chip:gpa', 'GPA', t.overall_gpa.toFixed(2), true], ['chip:grade', 'Letter Grade', t.overall_grade, true],
+              ...(show.position ? [['chip:position', 'Position', String(t.position ?? '–'), false] as const] : [])] as const).map(([k, cap, val, main]) => {
+              const bg = partCss(config, k, ['bg']).background
+              return (
+                <div key={k} className={main ? 'chip main' : 'chip'} data-sub={k} style={bg ? { background: bg, borderColor: bg } : undefined}>
+                  <span style={partCss(config, k, ['color', 'italic', 'font'])}>{cap}</span><b style={partCss(config, k, ['fs', 'color', 'bold', 'italic', 'font'])}>{val}</b>
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -398,17 +413,17 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
           <tbody data-el="tbody">
             {mainSubjects.map((s, i) => (
               <tr key={i}>
-                <td className="tc">{i + 1}</td>
-                <td className="tc">{s.code || '–'}</td>
-                <td className="sub">{s.subject}</td>
-                {markTexts(s).map((v, k) => <td key={k} className={k === 3 ? 'tc b' : 'tc'}>{v}</td>)}
-                <td className="tc b">{s.grade}</td>
-                <td className="tc">{s.gpa.toFixed(2)}</td>
+                <td className="tc" data-sub="col:sl" style={partCss(config, 'col:sl')}>{i + 1}</td>
+                <td className="tc" data-sub="col:code" style={partCss(config, 'col:code')}>{s.code || '–'}</td>
+                <td className="sub" data-sub="col:subject" style={partCss(config, 'col:subject')}>{s.subject}</td>
+                {markTexts(s).map((v, k) => <td key={k} className={k === 3 ? 'tc b' : 'tc'} data-sub={MARK_SUB[k]} style={partCss(config, MARK_SUB[k])}>{v}</td>)}
+                <td className="tc b" data-sub="col:grade" style={partCss(config, 'col:grade')}>{s.grade}</td>
+                <td className="tc" data-sub="col:point" style={partCss(config, 'col:point')}>{s.gpa.toFixed(2)}</td>
                 {i === 0 && (
-                  <td className="tc big" data-el="gpa" rowSpan={mainSubjects.length}>{t.gpa_without_optional.toFixed(2)}</td>
+                  <td className="tc big" data-el="gpa" data-sub="col:gpa_wo" style={partCss(config, 'col:gpa_wo')} rowSpan={mainSubjects.length}>{t.gpa_without_optional.toFixed(2)}</td>
                 )}
                 {i === 0 && (
-                  <td className="tc big" data-el="gpa" rowSpan={mainSubjects.length + (hasOptional ? optionalSubjects.length + 1 : 0)}>
+                  <td className="tc big" data-el="gpa" data-sub="col:gpa" style={partCss(config, 'col:gpa')} rowSpan={mainSubjects.length + (hasOptional ? optionalSubjects.length + 1 : 0)}>
                     {t.overall_gpa.toFixed(2)}
                   </td>
                 )}
@@ -422,14 +437,14 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
                 <tr className="opt-label"><td colSpan={10}>Optional Subject :</td></tr>
                 {optionalSubjects.map((s, i) => (
                   <tr key={`${s.subject}-${i}`}>
-                    <td className="tc">{mainSubjects.length + i + 1}</td>
-                    <td className="tc">{s.code || '–'}</td>
-                    <td className="sub">{s.subject}</td>
-                    {markTexts(s).map((v, k) => <td key={k} className={k === 3 ? 'tc b' : 'tc'}>{v}</td>)}
-                    <td className="tc b">{s.grade}</td>
-                    <td className="tc">{s.gpa.toFixed(2)}</td>
+                    <td className="tc" data-sub="col:sl" style={partCss(config, 'col:sl')}>{mainSubjects.length + i + 1}</td>
+                    <td className="tc" data-sub="col:code" style={partCss(config, 'col:code')}>{s.code || '–'}</td>
+                    <td className="sub" data-sub="col:subject" style={partCss(config, 'col:subject')}>{s.subject}</td>
+                    {markTexts(s).map((v, k) => <td key={k} className={k === 3 ? 'tc b' : 'tc'} data-sub={MARK_SUB[k]} style={partCss(config, MARK_SUB[k])}>{v}</td>)}
+                    <td className="tc b" data-sub="col:grade" style={partCss(config, 'col:grade')}>{s.grade}</td>
+                    <td className="tc" data-sub="col:point" style={partCss(config, 'col:point')}>{s.gpa.toFixed(2)}</td>
                     {i === 0 && (
-                      <td className="tc gp2" rowSpan={optionalSubjects.length}>
+                      <td className="tc gp2" data-sub="col:gp2" style={partCss(config, 'col:gp2')} rowSpan={optionalSubjects.length}>
                         <div className="gp2-l">GP Above 2</div>
                         <div className="gp2-v">{t.optional_gp_above_2.toFixed(2)}</div>
                       </td>
@@ -454,8 +469,8 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
         </div>
 
         <div className="signs" data-el="signs">
-          <div className="sign"><div className="line" />Controller of Examinations</div>
-          <div className="sign"><div className="line" />Principal</div>
+          <div className="sign sign1" data-el="sign1"><div className="line" />Controller of Examinations</div>
+          <div className="sign sign2" data-el="sign2"><div className="line" />Principal</div>
         </div>
       </div>
 
@@ -622,6 +637,50 @@ export function TranscriptSheet({ t, logoSrc, qr, config = DEFAULT_TRANSCRIPT_CO
         .marks { translate: var(--ts-marks-dx, 0px) var(--ts-marks-dy, 0px); }
         .pub { translate: var(--ts-pub-dx, 0px) var(--ts-pub-dy, 0px); }
         .signs { translate: var(--ts-signs-dx, 0px) var(--ts-signs-dy, 0px); }
+        /* 2026-12-12: box size of each part (dragged by its edges in Transcript Settings). Unset = the normal layout;
+           the text size does not change, the text wraps / sits inside the box like the admit card. */
+        .college { width: var(--ts-college-w, auto); height: var(--ts-college-h, auto); }
+        .address { width: var(--ts-address-w, auto); height: var(--ts-address-h, auto); margin-left: auto; margin-right: auto; }
+        .pill { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: var(--ts-pill-w, auto); height: var(--ts-pill-h, auto); }
+        .exam { width: var(--ts-exam-w, auto); height: var(--ts-exam-h, auto); margin-left: auto; margin-right: auto; }
+        .logo { width: var(--ts-logo-w, var(--ts-logo-size, 70px)); height: var(--ts-logo-h, var(--ts-logo-size, 70px)); }
+        .qr { width: var(--ts-qr-w, var(--ts-qr-size, 78px)); height: var(--ts-qr-h, var(--ts-qr-size, 78px)); object-fit: contain; }
+        .photo { width: var(--ts-photo-w, var(--ts-photo-size, 84px)); height: var(--ts-photo-h, calc(var(--ts-photo-size, 84px) * 1.238)); box-sizing: border-box; }
+        .info { flex: var(--ts-info-flex, 1); width: var(--ts-info-w, auto); height: var(--ts-info-h, auto); align-content: start; }
+        /* 2026-12-12: font style (italic) and typeface of every text part; unset = as before */
+        .college { font-style: var(--ts-college-fst, normal); font-family: var(--ts-college-ff, inherit); }
+        .address { font-style: var(--ts-address-fst, normal); font-family: var(--ts-address-ff, inherit); }
+        .pill { font-style: var(--ts-pill-fst, normal); font-family: var(--ts-pill-ff, inherit); }
+        .exam { font-style: var(--ts-exam-fst, normal); font-family: var(--ts-exam-ff, inherit); }
+        .label, .colon { font-style: var(--ts-label-fst, normal); font-family: var(--ts-label-ff, inherit); }
+        .value { font-style: var(--ts-value-fst, normal); font-family: var(--ts-value-ff, inherit); }
+        .scale { font-style: var(--ts-scale-fst, normal); font-family: var(--ts-scale-ff, inherit); }
+        .scale tbody td { color: var(--ts-scale-c, inherit); font-weight: var(--ts-scale-fw, inherit); }
+        .chip { font-style: var(--ts-chip-fst, normal); font-family: var(--ts-chip-ff, inherit); }
+        .chip b { color: var(--ts-chip-c, var(--doc-text)); font-weight: var(--ts-chip-fw, 700); }
+        .chip.main { background: var(--ts-chip-bg, var(--doc-accent)); border-color: var(--ts-chip-bg, var(--doc-accent)); }
+        .chip.main b { color: var(--ts-chip-c, var(--doc-accent-text)); }
+        .marks th { font-style: var(--ts-thead-fst, normal); font-family: var(--ts-thead-ff, inherit); }
+        .marks tbody td { font-style: var(--ts-tbody-fst, normal); font-family: var(--ts-tbody-ff, inherit); }
+        .marks tbody td.big { font-style: var(--ts-gpa-fst, var(--ts-tbody-fst, normal)); font-family: var(--ts-gpa-ff, var(--ts-tbody-ff, inherit)); }
+        .pub { font-style: var(--ts-pub-fst, normal); font-family: var(--ts-pub-ff, inherit); }
+        .signs { font-style: var(--ts-signs-fst, normal); font-family: var(--ts-signs-ff, inherit); }
+        /* each signature on its own (2026-12-12): its own size / colour / weight / style / font / position / box;
+           anything not set follows the shared "Signatures" settings */
+        .sign1 { font-size: var(--ts-sign1-fs, inherit); color: var(--ts-sign1-c, inherit); font-weight: var(--ts-sign1-fw, inherit); font-style: var(--ts-sign1-fst, inherit); font-family: var(--ts-sign1-ff, inherit);
+          translate: var(--ts-sign1-dx, 0px) var(--ts-sign1-dy, 0px); width: var(--ts-sign1-w, auto); height: var(--ts-sign1-h, auto); box-sizing: border-box; }
+        .sign2 { font-size: var(--ts-sign2-fs, inherit); color: var(--ts-sign2-c, inherit); font-weight: var(--ts-sign2-fw, inherit); font-style: var(--ts-sign2-fst, inherit); font-family: var(--ts-sign2-ff, inherit);
+          translate: var(--ts-sign2-dx, 0px) var(--ts-sign2-dy, 0px); width: var(--ts-sign2-w, auto); height: var(--ts-sign2-h, auto); box-sizing: border-box; }
+        .sign1 .line { width: var(--ts-sign1-w, 190px); max-width: 100%; }
+        .sign2 .line { width: var(--ts-sign2-w, 190px); max-width: 100%; margin-left: auto; margin-right: auto; }
+        .sign1 .line { margin-left: auto; margin-right: auto; }
+        /* fixed column widths, so one row's own box size never squeezes the other column */
+        .info { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+        .scale { width: var(--ts-scale-w, auto); height: var(--ts-scale-h, auto); }
+        .summary { width: var(--ts-chip-w, 100%); height: var(--ts-chip-h, auto); margin-left: auto; margin-right: auto; align-items: center; box-sizing: border-box; }
+        .marks { width: var(--ts-marks-w, 100%); height: var(--ts-marks-h, auto); margin-left: auto; margin-right: auto; }
+        .pub { width: var(--ts-pub-w, auto); height: var(--ts-pub-h, auto); flex: var(--ts-pub-flex, 0 1 auto); }
+        .signs { width: var(--ts-signs-w, 100%); height: var(--ts-signs-h, auto); margin-left: auto; margin-right: auto; box-sizing: border-box; } /* full width by default: auto margins would shrink it and join the two signatures */
         @media print {
           .sheet { box-shadow: none; padding: 10mm; }
           /* 297mm page - 20mm padding - 2x2px border, with slack so it never spills a blank page */

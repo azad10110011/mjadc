@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx'
-import { Download, FileSpreadsheet, Save, Upload } from 'lucide-react'
+import { Download, FileSpreadsheet, Save, Upload, UserCheck } from 'lucide-react'
 import { PanelLayout } from '@/components/layout'
 import { Button, Card, CardContent, Select } from '@/components/ui'
 import { calculateGradeFromParts, type SubjectPart } from '@/types'
@@ -18,11 +18,11 @@ import { applyWorkbook, templateWorkbook, type ImportResult, type MarkRow } from
 
 interface ExamSubjectItem { key: string; label: string; subject_id: number; subject_name: string; paper_name: string | null }
 interface LoadedStudent {
-  student_id: string; name: string; student_group: string | null; class_roll: string | null
+  id?: number; student_id: string; name: string; student_group: string | null; class_roll: string | null
   status: string | null; admin_absent: boolean
   parts_data: Record<string, number> | null; absent_in: string[] | null
 }
-type Row = MarkRow & { status: string | null }
+type Row = MarkRow & { status: string | null; db_id?: number }
 
 const STATUS_LABEL: Record<string, string> = { draft: 'Draft', submitted: 'Submitted', approved: 'Approved', published: 'Published' }
 
@@ -59,6 +59,21 @@ export default function AdminUploadResultPage() {
   const selected = subjects.find((s) => s.key === subject)
   const years = Array.from({ length: 25 }, (_, i) => ({ value: String(2026 + i), label: String(2026 + i) }))
 
+  const [presentBusy, setPresentBusy] = useState<string | null>(null)
+  const markPresent = async (r: Row) => {
+    if (!selected || !r.db_id) return
+    if (dirty && !window.confirm('You have unsaved marks. Marking present reloads the list and discards them. Continue?')) return
+    if (!window.confirm(`Mark ${r.name} (${r.student_id}) as present in ${selected.subject_name}? Marks can then be entered.`)) return
+    setPresentBusy(r.student_id)
+    try {
+      await api.delete('/admin/exam-absents', { year, class: cls, exam_name: examName, subject: selected.subject_name, student_ids: [r.db_id] })
+      await load()
+      setMsg({ ok: true, text: `${r.name} marked present — marks can now be entered.` })
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not mark present' })
+    } finally { setPresentBusy(null) }
+  }
+
   const load = async () => {
     if (!selected) return
     setLoading(true); setMsg(null); setImp(null); setDirty(false)
@@ -75,7 +90,7 @@ export default function AdminUploadResultPage() {
         cfg.forEach((p) => { pd[p.part_name] = Number(s.parts_data?.[p.part_name] ?? 0) || 0 })
         return {
           student_id: s.student_id, name: s.name, student_group: s.student_group, class_roll: s.class_roll,
-          partsData: pd, absentIn: [...(s.absent_in || [])], admin_absent: !!s.admin_absent, status: s.status,
+          partsData: pd, absentIn: [...(s.absent_in || [])], admin_absent: !!s.admin_absent, status: s.status, db_id: s.id,
         }
       }))
     } catch (e) {
@@ -223,7 +238,16 @@ export default function AdminUploadResultPage() {
                             const red = abs || v < p.pass_mark
                             return (
                               <td key={p.part_name} className="px-2 py-1.5">
-                                {r.admin_absent ? <span className="text-xs">Absent (admin)</span> : (
+                                {r.admin_absent ? (
+                                  <span className="flex items-center gap-1 text-xs">Absent (admin)
+                                    {p === parts[0] && r.db_id ? (
+                                      <button type="button" onClick={() => markPresent(r)} disabled={presentBusy === r.student_id}
+                                        className="inline-flex items-center gap-0.5 rounded border border-green-300 bg-green-50 px-1.5 py-0.5 text-green-700 hover:bg-green-100 disabled:opacity-50">
+                                        <UserCheck className="h-3 w-3" />{presentBusy === r.student_id ? '…' : 'Mark present'}
+                                      </button>
+                                    ) : null}
+                                  </span>
+                                ) : (
                                   <div className="flex items-center gap-1">
                                     <input type="number" min={0} max={p.full_mark} value={v} disabled={abs}
                                       onChange={(e) => setMark(i, p.part_name, e.target.value, p.full_mark)}
