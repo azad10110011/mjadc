@@ -17,6 +17,7 @@ import { photoUrl } from '@/lib/photo'
 import { Printer, ShieldCheck } from 'lucide-react'
 import { DEFAULT_TRANSCRIPT_CONFIG, elementVars, infoRows, partCss, useTranscriptConfig, type TranscriptConfig } from './transcriptConfig'
 import { TranscriptSettings } from './TranscriptSettings'
+import { PositionScopeSelect } from './PositionScope'
 import { DocDesignPanel } from '@/components/docdesign/DocDesignPanel'
 import { DocDesign, DOC_DESIGN_DEFAULTS, docDesignVars } from '@/lib/docDesign'
 
@@ -215,6 +216,7 @@ export function TranscriptGenerator({ role, title }: Props) {
               Include students whose result is on hold for unpaid fees (Fee Due Rules)
             </label>
           )}
+          <PositionScopeSelect editable={role === 'admin'} />
           {holdNote && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{holdNote}</p>}
           {error && <p className="text-sm text-red-600">{error}</p>}
           {transcripts.length > 0 && (

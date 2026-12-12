@@ -16,7 +16,7 @@ export interface ChatMessage {
   id: number
   thread_id: number
   sender_user_id: number
-  sender_role: 'student' | 'teacher'
+  sender_role: 'student' | 'teacher' | 'staff'
   kind: 'text' | 'image' | 'video' | 'audio'
   body: string | null
   has_file: boolean
@@ -205,7 +205,12 @@ export function Composer({ onSend, busy, progress }: { onSend: SendFn; busy: boo
     if (el) { el.value = ''; el.style.height = '' }
     setHasText(false)
   }
+  // Session 38b: while the keyboard is still composing a word (Bangla phonetic: Gboard, Ridmik, Avro…)
+  // the page must not change at all — no Mic→Send swap, no growing box. Some Android keyboards answer any
+  // change near the box by holding the whole word until Space. Catch up when the word is finished.
+  const composing = useRef(false)
   const onInput = (el: HTMLTextAreaElement) => {
+    if (composing.current) return
     const has = el.value.trim() !== ''
     setHasText((v) => (v === has ? v : has)) // re-render only when empty ↔ not empty changes
     // grow with the text up to the max height (no React state involved)
@@ -348,6 +353,9 @@ export function Composer({ onSend, busy, progress }: { onSend: SendFn; busy: boo
               autoComplete="off": Android then tells the keyboard "no suggestions" and Gboard/Ridmik/Avro
               hold each Bangla word in the keyboard until Space (Session 31b). */}
           <textarea ref={input} defaultValue="" onInput={(e) => onInput(e.currentTarget)} rows={1} placeholder="Write a message…"
+            onCompositionStart={() => { composing.current = true }}
+            onCompositionEnd={(e) => { composing.current = false; onInput(e.currentTarget) }}
+            onBlur={(e) => { composing.current = false; onInput(e.currentTarget) }}
             aria-label="Message"
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !('ontouchstart' in window)) { e.preventDefault(); void sendText() }
@@ -357,7 +365,7 @@ export function Composer({ onSend, busy, progress }: { onSend: SendFn; busy: boo
             <button type="button" onClick={() => void sendText()} disabled={busy} aria-label="Send"
               className="rounded-full bg-blue-600 p-3 text-white hover:bg-blue-700 disabled:opacity-50"><Send className="h-5 w-5" /></button>
           ) : (
-            <button type="button" onClick={() => void startVoice()} disabled={busy} aria-label="Record voice message"
+            <button type="button" onClick={() => void (readText() ? sendText() : startVoice())} disabled={busy} aria-label="Record voice message"
               className="rounded-full bg-blue-600 p-3 text-white hover:bg-blue-700 disabled:opacity-50"><Mic className="h-5 w-5" /></button>
           )}
           <input ref={photoCam} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => void sendFile('image', e.target.files, e.target)} />
@@ -394,7 +402,7 @@ interface ParticipantPayload {
   frozen_reason: string | null
 }
 interface AdminPayload {
-  thread: { id: number; subject: string | null; student: { user_id: number; name: string }; teacher: { user_id: number; name: string } }
+  thread: { id: number; subject: string | null; type?: 'st' | 'staff'; student: { user_id: number; name: string }; teacher: { user_id: number; name: string } }
   messages: ChatMessage[]
 }
 
@@ -417,6 +425,8 @@ export function ChatView({ threadId, myUserId, mode = 'participant', header, onA
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
   const [viewing, setViewing] = useState<ChatMessage | null>(null)
+  // admin view of a staff ↔ staff conversation: right side = the second person, labels = names
+  const [staffPair, setStaffPair] = useState<AdminPayload['thread'] | null>(null)
   const lastId = useRef(0)
   const box = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -441,7 +451,8 @@ export function ChatView({ threadId, myUserId, mode = 'participant', header, onA
       ? api.get<{ data: AdminPayload }>(`/admin/messages/threads/${threadId}`).then((r) => {
         if (!alive) return
         setTitle(`${r.data.thread.student.name} ↔ ${r.data.thread.teacher.name}`)
-        setSubtitle(r.data.thread.subject || '')
+        setSubtitle(r.data.thread.type === 'staff' ? 'Teacher / staff conversation' : r.data.thread.subject || '')
+        setStaffPair(r.data.thread.type === 'staff' ? r.data.thread : null)
         merge(r.data.messages, true)
       })
       : api.get<{ data: ParticipantPayload }>(`/messages/threads/${threadId}`).then((r) => {
@@ -530,8 +541,12 @@ export function ChatView({ threadId, myUserId, mode = 'participant', header, onA
         {msgs.map((m, i) => {
           const day = fmtDay(m.created_at)
           const sep = i === 0 || fmtDay(msgs[i - 1].created_at) !== day // day separator
-          const mine = mode === 'admin' ? m.sender_role === 'teacher' : m.sender_user_id === myUserId
-          const label = mode === 'admin' ? (m.sender_role === 'teacher' ? 'Teacher' : 'Student') : undefined
+          const mine = mode === 'admin'
+            ? (staffPair ? m.sender_user_id === staffPair.teacher.user_id : m.sender_role === 'teacher')
+            : m.sender_user_id === myUserId
+          const label = mode !== 'admin' ? undefined
+            : staffPair ? (m.sender_user_id === staffPair.teacher.user_id ? staffPair.teacher.name : staffPair.student.name)
+            : (m.sender_role === 'teacher' ? 'Teacher' : 'Student')
           return (
             <div key={m.id}>
               {sep && <p className="my-3 text-center"><span className="rounded-full bg-gray-200 px-3 py-0.5 text-[11px] text-gray-600">{day}</span></p>}

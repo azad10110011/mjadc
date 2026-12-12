@@ -1,6 +1,6 @@
 'use client'
 
-// Admin › Student–Teacher Messages (Session 27). Only admin can open this.
+// Admin › Messages (Session 27; Session 38 adds teacher/staff ↔ teacher/staff conversations). Only admin can open this.
 //  Conversations — read every student ↔ teacher conversation, remove any message, delete a conversation,
 //                  freeze / unfreeze either person.
 //  Freeze        — turn messaging off for everyone / all students / all teachers, or for one user.
@@ -18,6 +18,7 @@ import { ChatView, fmtWhen } from '@/components/messaging/Chat'
 interface AdminThread {
   id: number
   subject: string | null
+  type?: 'st' | 'staff'
   student: { user_id: number; name: string; student_id: string | null; class: string | null; frozen: boolean }
   teacher: { user_id: number; name: string; frozen: boolean }
   last_message_at: string | null
@@ -42,7 +43,7 @@ export default function AdminMessagesPage() {
   const fail = useCallback((e: unknown, fallback: string) => setMsg({ ok: false, text: e instanceof Error ? e.message : fallback }), [])
 
   return (
-    <PanelLayout role="admin" title="Student–Teacher Messages">
+    <PanelLayout role="admin" title="Messages">
       <div className="space-y-4">
         <div className="flex flex-wrap gap-2">
           {([['conversations', 'Conversations'], ['freeze', 'Freeze messaging'], ['fields', 'Teacher info for students'], ['limits', 'File size limits']] as const).map(([k, label]) => (
@@ -142,13 +143,14 @@ function ConversationsTab({ say, fail }: { say: Say; fail: Fail }) {
   const [loaded, setLoaded] = useState(false)
   const [q, setQ] = useState('')
   const [active, setActive] = useState<number | null>(null)
+  const [kind, setKind] = useState<'' | 'st' | 'staff'>('')
 
   const load = useCallback(() => {
-    api.get<{ data: AdminThread[] }>('/admin/messages/threads')
+    api.get<{ data: AdminThread[] }>(`/admin/messages/threads${kind ? `?type=${kind}` : ''}`)
       .then((r) => setThreads(r.data))
       .catch((e: unknown) => fail(e, 'Could not load conversations'))
       .finally(() => setLoaded(true))
-  }, [fail])
+  }, [fail, kind])
   useEffect(() => { load() }, [load])
 
   const shown = useMemo(() => {
@@ -192,7 +194,15 @@ function ConversationsTab({ say, fail }: { say: Say; fail: Fail }) {
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search student, teacher, ID, subject…"
               className="h-10 w-full rounded-lg border border-gray-300 pl-9 pr-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500" />
           </div>
-          <p className="mt-1.5 px-1 text-xs text-gray-500">{shown.length} of {threads.length} conversation(s)</p>
+          <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
+            <p className="text-xs text-gray-500">{shown.length} of {threads.length} conversation(s)</p>
+            <select aria-label="Conversation type" value={kind} onChange={(e) => { setKind(e.target.value as '' | 'st' | 'staff'); setActive(null) }}
+              className="rounded-md border border-gray-300 bg-white px-2 py-1 text-xs">
+              <option value="">All conversations</option>
+              <option value="st">Student ↔ Teacher</option>
+              <option value="staff">Teacher / Staff ↔ Teacher / Staff</option>
+            </select>
+          </div>
         </div>
         <ul className="min-h-0 flex-1 overflow-y-auto">
           {!loaded && <li className="p-6 text-center text-sm text-gray-500">Loading…</li>}
@@ -209,7 +219,7 @@ function ConversationsTab({ say, fail }: { say: Say; fail: Fail }) {
                   </p>
                   <span className="shrink-0 text-[11px] text-gray-400">{fmtWhen(t.last_message_at || t.created_at)}</span>
                 </div>
-                <p className="truncate text-[11px] text-gray-500">{[t.student.student_id, t.student.class, t.subject].filter(Boolean).join(' · ')}</p>
+                <p className="truncate text-[11px] text-gray-500">{t.type === 'staff' ? 'Teacher / staff conversation' : [t.student.student_id, t.student.class, t.subject].filter(Boolean).join(' · ')}</p>
                 <div className="flex items-center justify-between gap-2">
                   <p className="truncate text-xs text-gray-500">{t.last_preview || '—'}</p>
                   <span className="shrink-0 text-[11px] text-gray-400">{t.total} msg{t.removed ? ` · ${t.removed} removed` : ''}</span>
@@ -230,18 +240,18 @@ function ConversationsTab({ say, fail }: { say: Say; fail: Fail }) {
             header={({ title, subtitle }) => (
               <div className="flex w-full flex-wrap items-center gap-2">
                 <button type="button" onClick={() => setActive(null)} aria-label="Back" className="rounded-full p-2 text-gray-600 hover:bg-gray-100 lg:hidden"><ArrowLeft className="h-5 w-5" /></button>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-[10rem] flex-1">
                   <p className="truncate font-semibold text-gray-900">{title}</p>
                   {subtitle && <p className="truncate text-xs text-gray-500">{subtitle}</p>}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <button type="button" onClick={() => void toggleFreeze(current.student.user_id, current.student.name, current.student.frozen)}
                     className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ${current.student.frozen ? 'bg-sky-100 text-sky-800' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}>
-                    <Snowflake className="h-3.5 w-3.5" /> {current.student.frozen ? 'Unfreeze student' : 'Freeze student'}
+                    <Snowflake className="h-3.5 w-3.5" /> {current.type === 'staff' ? `${current.student.frozen ? 'Unfreeze' : 'Freeze'} ${current.student.name}` : current.student.frozen ? 'Unfreeze student' : 'Freeze student'}
                   </button>
                   <button type="button" onClick={() => void toggleFreeze(current.teacher.user_id, current.teacher.name, current.teacher.frozen)}
                     className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ${current.teacher.frozen ? 'bg-sky-100 text-sky-800' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}>
-                    <Snowflake className="h-3.5 w-3.5" /> {current.teacher.frozen ? 'Unfreeze teacher' : 'Freeze teacher'}
+                    <Snowflake className="h-3.5 w-3.5" /> {current.type === 'staff' ? `${current.teacher.frozen ? 'Unfreeze' : 'Freeze'} ${current.teacher.name}` : current.teacher.frozen ? 'Unfreeze teacher' : 'Freeze teacher'}
                   </button>
                   <button type="button" onClick={() => void deleteThread(current)}
                     className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100">

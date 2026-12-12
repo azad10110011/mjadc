@@ -12,6 +12,7 @@ import { api } from '@/lib/api'
 import { useGroupOptions } from '@/lib/catalog'
 import { Printer } from 'lucide-react'
 import { COLLEGE_ADDRESS, COLLEGE_NAME, useCollegeLogo } from '@/components/transcript/TranscriptGenerator'
+import { PositionScopeSelect } from '@/components/transcript/PositionScope'
 
 interface SubjectCell {
   subject: string
@@ -42,6 +43,7 @@ interface Row {
 interface GroupStat { group: string; appeared: number; passed: number; failed: number; gpa5: number }
 
 interface Summary {
+  position_scope?: 'all' | 'group'
   exam: { id: number; year: string; class: string; exam_name: string }
   group: string
   stats: {
@@ -169,8 +171,9 @@ export default function ResultSummaryPage() {
             )}
           </div>
           {error && <p className="text-sm text-red-600">{error}</p>}
+          <PositionScopeSelect editable onChanged={() => { if (data) void generate() }} />
           <p className="text-xs text-gray-500">
-            Merit position: counted across the whole class (all groups), the same as on the transcript. Passed students
+            Merit position: counted as chosen above (all groups together, or each group separately), the same as on the transcript. Passed students
             only, by GPA, then total marks (equal GPA and equal total share a position).
             Failed students have no position and are listed after passed students.
           </p>
@@ -189,7 +192,7 @@ export default function ResultSummaryPage() {
               <p className="r-addr">{COLLEGE_ADDRESS}</p>
               <p className="r-title">RESULT SUMMARY</p>
               <p className="r-exam">
-                {data.exam.exam_name} Examination {data.exam.year} · Class {data.exam.class} · {data.group || 'All Groups'}
+                {data.exam.exam_name} Examination {data.exam.year} · Class {data.exam.class} · {data.group || 'All Groups'}{data.position_scope === 'group' ? ' · Position within own group' : ''}
               </p>
             </div>
           </div>

@@ -21,7 +21,8 @@ interface ThreadRow {
   unread: number
 }
 
-export function MessagesInbox({ side, initialThreadId }: { side: 'student' | 'teacher'; initialThreadId?: number | null }) {
+export function MessagesInbox({ side, initialThreadId, type = 'st' }: { side: 'student' | 'teacher'; initialThreadId?: number | null; type?: 'st' | 'staff' }) {
+  const staff = type === 'staff'
   const { user } = useAuth()
   const [threads, setThreads] = useState<ThreadRow[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -30,10 +31,10 @@ export function MessagesInbox({ side, initialThreadId }: { side: 'student' | 'te
   const [status, setStatus] = useState<{ frozen: boolean; reason: string | null } | null>(null)
 
   const loadThreads = useCallback(() => {
-    api.get<{ data: ThreadRow[] }>('/messages/threads')
+    api.get<{ data: ThreadRow[] }>(staff ? '/messages/threads?type=staff' : '/messages/threads')
       .then((r) => { setThreads(r.data); setLoaded(true) })
       .catch(() => setLoaded(true))
-  }, [])
+  }, [staff])
 
   useEffect(() => {
     loadThreads()
@@ -48,7 +49,7 @@ export function MessagesInbox({ side, initialThreadId }: { side: 'student' | 'te
     return threads.filter((t) => [t.other_name, t.subject, t.student.student_id, t.student.class].some((x) => (x || '').toLowerCase().includes(s)))
   }, [threads, q])
 
-  const sub = (t: ThreadRow) => side === 'teacher'
+  const sub = (t: ThreadRow) => staff ? t.subject || '' : side === 'teacher'
     ? [t.student.class, t.student.roll ? `Roll ${t.student.roll}` : '', t.student.student_id, t.subject].filter(Boolean).join(' · ')
     : t.subject || ''
 
@@ -63,7 +64,7 @@ export function MessagesInbox({ side, initialThreadId }: { side: 'student' | 'te
           <div className="border-b border-gray-200 p-2">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={side === 'teacher' ? 'Search student, class, ID…' : 'Search teacher or subject…'}
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={staff ? 'Search name or designation…' : side === 'teacher' ? 'Search student, class, ID…' : 'Search teacher or subject…'}
                 className="h-10 w-full rounded-lg border border-gray-300 pl-9 pr-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500" />
             </div>
           </div>
@@ -71,7 +72,7 @@ export function MessagesInbox({ side, initialThreadId }: { side: 'student' | 'te
             {!loaded && <li className="p-6 text-center text-sm text-gray-500">Loading…</li>}
             {loaded && shown.length === 0 && (
               <li className="p-6 text-center text-sm text-gray-500">
-                {threads.length ? 'No conversation matches.' : side === 'student'
+                {threads.length ? 'No conversation matches.' : staff ? 'No conversations yet. Open “Teachers & Staff” to message someone.' : side === 'student'
                   ? <>No conversations yet.<br /><Link href="/p_G9n4s/teachers" className="mt-2 inline-block font-medium text-blue-700 hover:underline">Message one of your teachers →</Link></>
                   : 'No student has messaged you yet.'}
               </li>
@@ -128,7 +129,7 @@ export function MessagesInbox({ side, initialThreadId }: { side: 'student' | 'te
           )}
         </div>
       </div>
-      <p className="text-center text-[11px] text-gray-400">Conversations are visible only to you, the {side === 'student' ? 'teacher' : 'student'} and the college admin.</p>
+      <p className="text-center text-[11px] text-gray-400">Conversations are visible only to you, the {staff ? 'other person' : side === 'student' ? 'teacher' : 'student'} and the college admin.</p>
     </div>
   )
 }

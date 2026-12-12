@@ -101,7 +101,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
   admin: [
     { label: 'Dashboard', href: '/p_Xk7mN', icon: <LayoutDashboard className="h-4 w-4" /> },
     { label: 'Push Notifications', href: '/p_Xk7mN/notifications', icon: <Bell className="h-4 w-4" /> },
-    { label: 'Student–Teacher Messages', href: '/p_Xk7mN/messages', icon: <MessagesSquare className="h-4 w-4" /> },
+    { label: 'Messages (All)', href: '/p_Xk7mN/messages', icon: <MessagesSquare className="h-4 w-4" /> },
     { label: 'Mobile App Downloads', href: '/p_Xk7mN/app-downloads', icon: <Smartphone className="h-4 w-4" /> },
     { label: 'Notices', href: '/p_Xk7mN/notices', icon: <FileText className="h-4 w-4" /> },
     { label: 'Internal Exam Management', icon: <GraduationCap className="h-4 w-4" />, children: [
@@ -211,6 +211,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
     { label: 'Notifications', href: '/p_R2t9b/notifications', icon: <Bell className="h-4 w-4" /> },
     { label: 'My Students', href: '/p_R2t9b/students', icon: <Users className="h-4 w-4" /> },
     { label: 'Student Messages', href: '/p_R2t9b/messages', icon: <MessageCircle className="h-4 w-4" /> },
+    { label: 'Staff Messages', href: '/p_R2t9b/staff-messages', icon: <MessagesSquare className="h-4 w-4" /> },
     { label: 'Upload Result', href: '/p_R2t9b/upload-result', icon: <Upload className="h-4 w-4" /> },
     { label: 'Result Image Upload', href: '/p_R2t9b/result-images', icon: <Camera className="h-4 w-4" />, appOnly: true },
     { label: 'Update Result', href: '/p_R2t9b/update-result', icon: <FileText className="h-4 w-4" /> },
@@ -221,10 +222,12 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
   ],
   staff: [
     { label: 'Dashboard', href: '/p_L8p1x', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: 'Staff Messages', href: '/p_L8p1x/messages', icon: <MessagesSquare className="h-4 w-4" /> },
     { label: 'Leave Management', href: '/p_L8p1x/leave-management', icon: <ClipboardList className="h-4 w-4" /> },
   ],
   exam_controller: [
     { label: 'Dashboard', href: '/p_H3v5d', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: 'Staff Messages', href: '/p_H3v5d/messages', icon: <MessagesSquare className="h-4 w-4" /> },
     { label: 'Results', icon: <GraduationCap className="h-4 w-4" />, children: [
       { label: 'Upload Result', href: '/p_H3v5d/upload-result' },
       { label: 'Approve Result', href: '/p_H3v5d/approve-result' },
@@ -236,6 +239,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
   ],
   principal: [
     { label: 'Dashboard', href: '/p_W4q6z', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: 'Staff Messages', href: '/p_W4q6z/messages', icon: <MessagesSquare className="h-4 w-4" /> },
     { label: 'Add Teacher', href: '/p_W4q6z/add-teacher', icon: <UserPlus className="h-4 w-4" /> },
     { label: 'Add Staff', href: '/p_W4q6z/add-staff', icon: <UserPlus className="h-4 w-4" /> },
     { label: 'Result Publish', href: '/p_W4q6z/result-publish', icon: <CheckSquare className="h-4 w-4" /> },
@@ -244,6 +248,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
   ],
   administration: [
     { label: 'Dashboard', href: '/p_F7c2j', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: 'Staff Messages', href: '/p_F7c2j/messages', icon: <MessagesSquare className="h-4 w-4" /> },
     { label: 'Notices', href: '/p_F7c2j/notices', icon: <FileText className="h-4 w-4" /> },
     { label: 'Results', href: '/p_F7c2j/results', icon: <GraduationCap className="h-4 w-4" /> },
     { label: 'Syllabus', href: '/p_F7c2j/syllabus', icon: <BookOpen className="h-4 w-4" /> },
@@ -374,16 +379,24 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
   }, [user, ownHrefs, hrefOwners])
 
   // ---- Session 27: unread message count for the student / teacher "Messages" menu item ----
+  // Session 38: staff ↔ staff conversations have their own count ("Staff Messages")
   const [msgUnread, setMsgUnread] = useState(0)
+  const [staffUnread, setStaffUnread] = useState(0)
   useEffect(() => {
-    if (!user || (effectiveRole !== 'student' && effectiveRole !== 'teacher')) return
+    if (!user || effectiveRole === 'admin') return
     let alive = true
-    api.get<{ data: { unread: number } }>('/messages/status')
-      .then((r) => { if (alive) setMsgUnread(r.data.unread || 0) })
+    api.get<{ data: { unread: number; staff_unread?: number } }>('/messages/status')
+      .then((r) => {
+        if (!alive) return
+        const st = r.data.staff_unread || 0
+        setStaffUnread(st)
+        setMsgUnread(Math.max(0, (r.data.unread || 0) - st))
+      })
       .catch(() => { /* messaging not available yet — no badge */ })
     return () => { alive = false }
   }, [user, effectiveRole, pathname])
   const isMessagesHref = (href?: string) => !!href && /^\/p_(G9n4s|R2t9b)\/messages\/?$/.test(href)
+  const isStaffMessagesHref = (href?: string) => !!href && /^\/p_(R2t9b\/staff-messages|L8p1x\/messages|H3v5d\/messages|W4q6z\/messages|F7c2j\/messages)\/?$/.test(href)
 
   // ---- Auto-logout timeout, admin-configurable per panel ----
   // Stored as JSON under the `auto_logout` setting: { default: <min>, admin?: <min>, ... }.
@@ -606,6 +619,9 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
                 {item.label}
                 {isMessagesHref(item.href) && msgUnread > 0 && (
                   <span className="ml-auto rounded-full bg-blue-600 px-1.5 text-[11px] font-bold text-white">{msgUnread > 99 ? '99+' : msgUnread}</span>
+                )}
+                {isStaffMessagesHref(item.href) && staffUnread > 0 && (
+                  <span className="ml-auto rounded-full bg-blue-600 px-1.5 text-[11px] font-bold text-white">{staffUnread > 99 ? '99+' : staffUnread}</span>
                 )}
               </Link>
             )
