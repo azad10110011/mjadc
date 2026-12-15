@@ -7,6 +7,8 @@ export type ElType = 'field' | 'text' | 'photo' | 'qr' | 'image' | 'box' | 'line
 /** One row of an admit card routine (already filtered to the student's own subjects). */
 export interface RoutineRow { date: string; day: string; time: string; subjects: string }
 
+export type FontKey = 'sans' | 'serif' | 'mono'
+
 export interface CardElement {
   id: string
   type: ElType
@@ -15,13 +17,48 @@ export interface CardElement {
   color?: string; align?: 'left' | 'center' | 'right'
   bg?: string; border?: string; radius?: number
   field?: string; label?: string; text?: string; src?: 'logo' | 'signature'
+  /** Font family of the element's value/text (Session 55). */
+  font?: FontKey
+  /** Session 55: a labelled field ("Name: value") can style its label separately from its value. */
+  labelColor?: string; labelSize?: number; labelBold?: boolean; labelItalic?: boolean; labelFont?: FontKey
 }
+
+/** CSS font-family for a FontKey (empty = inherit the card's default sans). */
+export function fontFamilyCss(f?: string): string {
+  if (f === 'serif') return "Georgia, 'Times New Roman', serif"
+  if (f === 'mono') return "'Courier New', ui-monospace, monospace"
+  if (f === 'sans') return 'Arial, Helvetica, sans-serif'
+  return ''
+}
+
+/** True if the field has any label-specific style override. */
+export function hasLabelStyle(el: CardElement): boolean {
+  return el.labelColor !== undefined || el.labelSize !== undefined || el.labelBold !== undefined
+    || el.labelItalic !== undefined || el.labelFont !== undefined
+}
+
+/** Optional faint logo drawn centred as a light overlay on top of the card (Session 55). scale = % of card width, opacity 0..1. */
+/** x / y = centre of the logo in % of the card (Session 57: dragged with the mouse in the designer). */
+export interface CardWatermark { enabled?: boolean; opacity?: number; scale?: number; x?: number; y?: number }
 
 export interface CardTemplate {
   width_mm: number
   height_mm: number
   background: string
   elements: CardElement[]
+  watermark?: CardWatermark
+}
+
+/** The watermark's clamped {scale %, opacity}, or null when it should not be drawn. */
+export function watermarkSettings(tpl: CardTemplate, hasLogo: boolean): { scale: number; opacity: number; x: number; y: number } | null {
+  const wm = tpl.watermark
+  if (!wm?.enabled || !hasLogo) return null
+  return {
+    scale: Math.max(20, Math.min(100, wm.scale ?? 60)),
+    opacity: Math.max(0.02, Math.min(0.6, wm.opacity ?? 0.1)),
+    x: Math.max(0, Math.min(100, wm.x ?? 50)),
+    y: Math.max(0, Math.min(100, wm.y ?? 50)),
+  }
 }
 
 export interface CardAssets {
@@ -87,6 +124,14 @@ export function hasPlaceholder(str: string | undefined): boolean {
   return !!str && /\{[^{}]+\}/.test(str)
 }
 
+/** A labelled field split into its {label, value}, or null when it is a template / not a field (Session 55). */
+export function fieldLabelValue(el: CardElement, person: Person, audience: string): { label: string; value: string } | null {
+  if (el.type !== 'field') return null
+  const label = el.label || ''
+  if (hasPlaceholder(label)) return null
+  return { label, value: resolveField(person, el.field || '', audience) }
+}
+
 export function photoUrlOf(person: Person, uploadBase: string): string | null {
   const p = person.photo_path
   if (!p) return null
@@ -110,6 +155,8 @@ export function elementInnerHtml(
   audience: string,
   assets: CardAssets,
   qrDataUrl: string,
+  mode: 'print' | 'screen' = 'print',
+  pxPerMm = 1,
 ): string {
   switch (el.type) {
     case 'field': {
@@ -119,6 +166,22 @@ export function elementInnerHtml(
       const val = resolveField(person, el.field || '', audience)
       // Label is shown exactly as typed (colon only if the admin typed one), then the value.
       if (!label) return esc(val)
+      // Session 55: when the label has its own style, wrap it in a span so title and value differ.
+      if (hasLabelStyle(el)) {
+        const st: string[] = []
+        const lf = fontFamilyCss(el.labelFont)
+        if (lf) st.push(`font-family:${lf}`)
+        if (el.labelSize) st.push(`font-size:${mode === 'print' ? `${el.labelSize}pt` : `${el.labelSize * PT_TO_MM * pxPerMm}px`}`)
+        if (el.labelColor) st.push(`color:${el.labelColor}`)
+        if (el.labelBold !== undefined) st.push(`font-weight:${el.labelBold ? '700' : '400'}`)
+        if (el.labelItalic !== undefined) st.push(`font-style:${el.labelItalic ? 'italic' : 'normal'}`)
+        // One wrapping span so the flex-column box keeps title + value on the same line (they wrap together).
+        return `<span><span style="${st.join(';')}">${esc(label)}</span> ${esc(val)}</span>`
+      }
+      // Wrap so a value with its own font family still shares one flex line.
+      if (el.font) {
+        return `<span>${esc(`${label} ${val}`.trim())}</span>`
+      }
       return esc(`${label} ${val}`.trim())
     }
     case 'text':
@@ -185,6 +248,8 @@ export function elementBoxCss(el: CardElement, mode: 'print' | 'screen', pxPerMm
   if (el.color) css['color'] = el.color
   if (el.bold) css['font-weight'] = '700'
   if (el.italic) css['font-style'] = 'italic'
+  const ff = fontFamilyCss(el.font)
+  if (ff) css['font-family'] = ff
   if (el.bg) css['background'] = el.bg
   if (el.border) css['border'] = `${mode === 'print' ? '0.3mm' : `${Math.max(1, 0.3 * pxPerMm)}px`} solid ${el.border}`
   if (el.radius) css['border-radius'] = u(el.radius)
@@ -226,10 +291,14 @@ export function cardHtml(
     .sort((a, b) => (a.z ?? 1) - (b.z ?? 1))
     .map(
       (el) =>
-        `<div style="${cssText(elementBoxCss(el, mode, pxPerMm))}">${elementInnerHtml(el, person, audience, assets, qrDataUrl)}</div>`,
+        `<div style="${cssText(elementBoxCss(el, mode, pxPerMm))}">${elementInnerHtml(el, person, audience, assets, qrDataUrl, mode, pxPerMm)}</div>`,
     )
     .join('')
-  return `<div style="position:relative;${size};background:${tpl.background || '#fff'};overflow:hidden;border:0.2mm solid #e5e7eb">${els}</div>`
+  const wm = watermarkSettings(tpl, !!assets.logo)
+  const watermark = wm
+    ? `<img src="${assets.logo}" crossorigin="anonymous" style="position:absolute;left:${wm.x}%;top:${wm.y}%;transform:translate(-50%,-50%);z-index:9999;pointer-events:none;width:${wm.scale}%;max-height:${wm.scale}%;object-fit:contain;opacity:${wm.opacity}"/>`
+    : ''
+  return `<div style="position:relative;${size};background:${tpl.background || '#fff'};overflow:hidden;border:0.2mm solid #e5e7eb">${els}${watermark}</div>`
 }
 
 // Full printable document for many people (QR data URLs keyed by person id). `tpl` may be a single
@@ -248,8 +317,8 @@ export function buildPrintDoc(
     .join('\n')
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
 <style>
-  @page { margin: 8mm; size: auto; }
-  body { margin:0; font-family: Arial, Helvetica, sans-serif; }
+  @page { margin: 0; size: auto; }
+  body { margin:0; padding: 8mm; -webkit-box-decoration-break: clone; box-decoration-break: clone; font-family: Arial, Helvetica, sans-serif; }
   .sheet { display:flex; flex-wrap:wrap; gap:5mm; align-content:flex-start; }
   .sheet > div { page-break-inside: avoid; }
   @media print { body { -webkit-print-color-adjust:exact; print-color-adjust:exact; } }

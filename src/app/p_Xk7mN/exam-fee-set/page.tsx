@@ -7,6 +7,7 @@ import { Button, Input, Card, CardContent } from "@/components/ui";
 import { api } from "@/lib/api";
 import { refreshCatalog, useExamNames } from "@/lib/catalog";
 import { Plus, Settings2 } from "lucide-react";
+import ApplyFee from "./ApplyFee";
 
 const CLASSES = ["11th", "12th"];
 const keyFor = (cls: string, exam: string) => `${exam} (${cls})`;
@@ -234,6 +235,8 @@ function ExamFeeSetInner() {
             </CardContent>
           </Card>
         ))}
+
+        <ApplyFee year={year} examsByClass={examsByClass} />
 
         <Card>
           <CardContent>

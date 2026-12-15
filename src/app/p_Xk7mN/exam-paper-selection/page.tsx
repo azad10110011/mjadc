@@ -3,13 +3,14 @@
 import { useState, useEffect } from 'react'
 import { PanelLayout } from '@/components/layout'
 import { Button, Select, Card, CardContent } from '@/components/ui'
-import { useExamNames } from '@/lib/catalog'
+import { useExamNames, useGroups } from '@/lib/catalog'
 import { api } from '@/lib/api'
 import { Save } from 'lucide-react'
 
 interface SubjectGroup {
   id: number
   name: string
+  group?: string | null
   papers: { id: number; name: string }[]
 }
 
@@ -24,8 +25,13 @@ interface ExamPaperSelection {
 const selectionKey = (subjectId: number, paperId: number | null) =>
   paperId === null ? `subject-${subjectId}` : `paper-${paperId}`
 
+const subjectChoices = (subject: SubjectGroup) => subject.papers.length > 0
+  ? subject.papers.map((paper) => ({ id: paper.id, name: paper.name, paperId: paper.id as number | null }))
+  : [{ id: subject.id, name: subject.name, paperId: null as number | null }]
+
 export default function ExamPaperSelectionPage() {
   const EXAM_NAMES = useExamNames()
+  const GROUPS = useGroups()
   const [year, setYear] = useState(String(new Date().getFullYear()))
   const [cls, setCls] = useState('')
   const [examName, setExamName] = useState('')
@@ -91,6 +97,32 @@ export default function ExamPaperSelectionPage() {
     return () => { active = false; window.clearTimeout(timer) }
   }, [year, cls, examName])
 
+  // Session 45: subjects shown group-wise — General first, then the catalog groups, then any others
+  const groupName = (s: SubjectGroup) => (s.group || '').trim() || 'General'
+  const groupRank = (g: string) => {
+    if (g === 'General') return -1
+    const i = GROUPS.indexOf(g)
+    return i === -1 ? GROUPS.length : i
+  }
+  const groupedSubjects = Object.entries(
+    subjectTree.reduce<Record<string, SubjectGroup[]>>((acc, s) => {
+      (acc[groupName(s)] ||= []).push(s)
+      return acc
+    }, {})
+  ).sort(([a], [b]) => groupRank(a) - groupRank(b) || a.localeCompare(b))
+
+  const setGroupSelected = (subjects: SubjectGroup[], on: boolean) => {
+    setPaperSelections((current) => {
+      const next = { ...current }
+      subjects.forEach((subject) => subjectChoices(subject).forEach(({ paperId }) => {
+        next[selectionKey(subject.id, paperId)] = on
+      }))
+      return next
+    })
+    setConfigDirty(true)
+    setSaveSuccess('')
+  }
+
   const handleSave = async () => {
     const selections = subjectTree.flatMap((subject) => {
       const choices = subject.papers.length > 0
@@ -152,11 +184,27 @@ export default function ExamPaperSelectionPage() {
             {configLoading ? (
               <p className="text-sm text-gray-500">Loading exam paper settings...</p>
             ) : (
+              <div className="space-y-6">
+                {groupedSubjects.map(([group, subjects]) => {
+                  const keys = subjects.flatMap((subject) => subjectChoices(subject).map(({ paperId }) => selectionKey(subject.id, paperId)))
+                  const picked = keys.filter((k) => paperSelections[k]).length
+                  const allPicked = keys.length > 0 && picked === keys.length
+                  return (
+                <section key={group}>
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-2">
+                    <h4 className="font-semibold text-blue-900">
+                      {group === 'General' ? 'General (all groups)' : `${group} Group`}
+                      <span className="ml-2 text-xs font-normal text-gray-500">{picked} / {keys.length} papers selected</span>
+                    </h4>
+                    <button type="button" disabled={configSaving || !!configError}
+                      onClick={() => setGroupSelected(subjects, !allPicked)}
+                      className="rounded-md border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:border-blue-900 hover:text-blue-900 disabled:opacity-50">
+                      {allPicked ? 'Clear group' : 'Select all in group'}
+                    </button>
+                  </div>
               <div className="grid gap-4 lg:grid-cols-2">
-                {subjectTree.map((subject) => {
-                  const choices = subject.papers.length > 0
-                    ? subject.papers.map((paper) => ({ id: paper.id, name: paper.name, paperId: paper.id }))
-                    : [{ id: subject.id, name: subject.name, paperId: null }]
+                {subjects.map((subject) => {
+                  const choices = subjectChoices(subject)
                   const selectedCount = choices.filter(({ paperId }) => paperSelections[selectionKey(subject.id, paperId)]).length
 
                   return (
@@ -201,6 +249,10 @@ export default function ExamPaperSelectionPage() {
                         </div>
                       )}
                     </div>
+                  )
+                })}
+              </div>
+                </section>
                   )
                 })}
               </div>

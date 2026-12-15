@@ -9,8 +9,10 @@ import {
 } from 'lucide-react'
 import {
   CardTemplate, CardElement, CardAssets, Person,
-  elementInnerHtml, elementBoxCss, verifyUrlForCode,
+  elementInnerHtml, elementBoxCss, verifyUrlForCode, hasLabelStyle,
 } from '@/lib/idcard'
+import { DesignLibrary } from '@/components/designs/DesignLibrary'
+import type { DesignDocType } from '@/lib/designLibrary'
 
 // Session 36: the ID Card designer, shared with the Admit Card page (audience 'admit').
 export type Audience = string
@@ -91,6 +93,10 @@ export function CardDesigner({ audiences = ID_AUDIENCES, perPerson = true, prepa
 
   const canvasRef = useRef<HTMLDivElement>(null)
   const drag = useRef<null | { mode: string; sx: number; sy: number; ox: number; oy: number; ow: number; oh: number; id: string }>(null)
+  // Session 57: watermark moved / resized with the mouse while "Move / resize watermark" is on.
+  const [wmEdit, setWmEdit] = useState(false)
+  const [wmAr, setWmAr] = useState(1)
+  const wmDrag = useRef<null | { mode: 'move' | 'size'; sx: number; sy: number; x: number; y: number; scale: number }>(null)
 
   // People picker list for the chosen audience. The loading flag is set true in the audience handler
   // (and starts true) so no setState runs synchronously in the effect body.
@@ -125,7 +131,8 @@ export function CardDesigner({ audiences = ID_AUDIENCES, perPerson = true, prepa
     setAudience(a)
   }
 
-  useEffect(() => { loadAssets().then(setAssets) }, [])
+  // No uploaded logo in settings → use the site's own copy (same as the admit card page).
+  useEffect(() => { loadAssets().then((a) => setAssets({ ...a, logo: a.logo || '/college_logo.png' })) }, [])
   const shown = useMemo(() => (prepareSample ? prepareSample(sample) : sample), [prepareSample, sample])
   useEffect(() => { if (sample && sample.id !== undefined) qrFor(sample).then(setQr) }, [sample, audience])
 
@@ -159,7 +166,28 @@ export function CardDesigner({ audiences = ID_AUDIENCES, perPerson = true, prepa
     drag.current = { mode, sx: e.clientX, sy: e.clientY, ox: el.x, oy: el.y, ow: el.w, oh: el.h, id: el.id }
     canvasRef.current?.setPointerCapture?.(e.pointerId)
   }
+  const onWmDown = (e: React.PointerEvent, mode: 'move' | 'size') => {
+    if (!tpl?.watermark) return
+    e.stopPropagation()
+    e.preventDefault()
+    const wm = tpl.watermark
+    wmDrag.current = { mode, sx: e.clientX, sy: e.clientY, x: wm.x ?? 50, y: wm.y ?? 50, scale: wm.scale ?? 60 }
+    canvasRef.current?.setPointerCapture?.(e.pointerId)
+  }
   const onPointerMove = (e: React.PointerEvent) => {
+    const wd = wmDrag.current
+    if (wd && tpl) {
+      const W = tpl.width_mm * pxPerMm, H = tpl.height_mm * pxPerMm
+      const dx = e.clientX - wd.sx, dy = e.clientY - wd.sy
+      const c = (n: number, lo: number, hi: number) => Math.round(Math.max(lo, Math.min(hi, n)) * 10) / 10
+      const patch = wd.mode === 'move'
+        ? { x: c(wd.x + (dx / W) * 100, 0, 100), y: c(wd.y + (dy / H) * 100, 0, 100) }
+        // the logo grows from its centre, so a corner moved d px makes it 2d px wider
+        : { scale: c(wd.scale + ((dx * 2) / W) * 100, 20, 100) }
+      setTpl((t) => (t ? { ...t, watermark: { ...t.watermark, enabled: true, ...patch } } : t))
+      setDirty(true)
+      return
+    }
     const d = drag.current
     if (!d || !tpl) return
     const dx = (e.clientX - d.sx) / pxPerMm
@@ -180,6 +208,7 @@ export function CardDesigner({ audiences = ID_AUDIENCES, perPerson = true, prepa
   }
   const onPointerUp = (e: React.PointerEvent) => {
     drag.current = null
+    wmDrag.current = null
     canvasRef.current?.releasePointerCapture?.(e.pointerId)
   }
 
@@ -324,7 +353,7 @@ export function CardDesigner({ audiences = ID_AUDIENCES, perPerson = true, prepa
             onPointerUp={onPointerUp}
             onPointerDown={() => setSelectedId(null)}
             className="relative touch-none select-none rounded-lg border border-gray-300 shadow-inner"
-            style={{ width: tpl.width_mm * pxPerMm, height: tpl.height_mm * pxPerMm, background: tpl.background }}
+            style={{ width: tpl.width_mm * pxPerMm, height: tpl.height_mm * pxPerMm, background: tpl.background, overflow: 'hidden' }}
           >
             {[...tpl.elements].sort((a, b) => (a.z || 1) - (b.z || 1)).map((el) => {
               const isSel = el.id === selectedId
@@ -334,10 +363,36 @@ export function CardDesigner({ audiences = ID_AUDIENCES, perPerson = true, prepa
                   key={el.id}
                   onPointerDown={(e) => onPointerDown(e, el, 'move')}
                   style={{ ...(Object.fromEntries(Object.entries(style).map(([k, v]) => [k.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), v])) as any), cursor: 'move', outline: isSel ? '2px solid #2563eb' : '1px dashed rgba(37,99,235,0.25)' }}
-                  dangerouslySetInnerHTML={{ __html: elementInnerHtml(el, shown, audience, assets, qr) }}
+                  dangerouslySetInnerHTML={{ __html: elementInnerHtml(el, shown, audience, assets, qr, 'screen', pxPerMm) }}
                 />
               )
             })}
+            {tpl.watermark?.enabled && assets.logo && (() => {
+              const W = tpl.width_mm * pxPerMm, H = tpl.height_mm * pxPerMm
+              const scale = Math.max(20, Math.min(100, tpl.watermark.scale ?? 60))
+              const cx = (W * Math.max(0, Math.min(100, tpl.watermark.x ?? 50))) / 100
+              const cy = (H * Math.max(0, Math.min(100, tpl.watermark.y ?? 50))) / 100
+              let w = (W * scale) / 100, h = w / wmAr
+              const maxH = (H * scale) / 100
+              if (h > maxH) { h = maxH; w = h * wmAr }
+              return (
+                <>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={assets.logo} alt="" crossOrigin="anonymous" draggable={false}
+                    onLoad={(e) => { const im = e.currentTarget; if (im.naturalWidth && im.naturalHeight) setWmAr(im.naturalWidth / im.naturalHeight) }}
+                    onPointerDown={wmEdit ? (e) => onWmDown(e, 'move') : undefined}
+                    title={wmEdit ? 'Drag to move the watermark' : undefined}
+                    style={{ position: 'absolute', left: cx - w / 2, top: cy - h / 2, width: w, height: h, objectFit: 'contain',
+                      opacity: Math.max(0.02, Math.min(0.6, tpl.watermark.opacity ?? 0.1)),
+                      zIndex: wmEdit ? 1000 : 998, pointerEvents: wmEdit ? 'auto' : 'none', cursor: wmEdit ? 'move' : undefined,
+                      outline: wmEdit ? '2px dashed #d97706' : undefined, touchAction: 'none' }} />
+                  {wmEdit && (
+                    <div onPointerDown={(e) => onWmDown(e, 'size')} title="Drag to resize the watermark"
+                      style={{ position: 'absolute', left: cx + w / 2 - 7, top: cy + h / 2 - 7, width: 14, height: 14, borderRadius: 3, background: '#fff', border: '2px solid #d97706', zIndex: 1001, cursor: 'nwse-resize', touchAction: 'none' }} />
+                  )}
+                </>
+              )
+            })()}
             {/* resize handles for the selected element */}
             {selected && handles.map((c) => (
               <div
@@ -404,11 +459,61 @@ export function CardDesigner({ audiences = ID_AUDIENCES, perPerson = true, prepa
                 <label className="col-span-2 flex items-center gap-2 text-xs text-gray-600">Background
                   <input type="color" value={tpl.background} onChange={(e) => { setTpl({ ...tpl, background: e.target.value }); setDirty(true) }} className="h-8 w-14 rounded border border-gray-300" />
                 </label>
+                <div className="col-span-2 mt-1 border-t border-gray-100 pt-3">
+                  <label className="flex items-center gap-2 text-xs font-medium text-gray-700">
+                    <input type="checkbox" checked={!!tpl.watermark?.enabled}
+                      onChange={(e) => { setTpl({ ...tpl, watermark: { ...tpl.watermark, enabled: e.target.checked } }); setDirty(true) }}
+                      className="h-4 w-4 rounded border-gray-300" />
+                    Logo watermark
+                  </label>
+                  {!assets.logo && (
+                    <p className="mt-1 text-[11px] text-amber-600">Upload a college logo in ID Card settings to use a watermark.</p>
+                  )}
+                  {tpl.watermark?.enabled && (
+                    <div className="mt-2 grid grid-cols-2 gap-3">
+                      <label className="text-xs text-gray-600">Opacity: {Math.round((tpl.watermark?.opacity ?? 0.1) * 100)}%
+                        <input type="range" min={2} max={60} value={Math.round((tpl.watermark?.opacity ?? 0.1) * 100)}
+                          onChange={(e) => { setTpl({ ...tpl, watermark: { ...tpl.watermark, enabled: true, opacity: Number(e.target.value) / 100 } }); setDirty(true) }}
+                          className="mt-1 w-full" />
+                      </label>
+                      <label className="text-xs text-gray-600">Size: {Math.round(tpl.watermark?.scale ?? 60)}%
+                        <input type="range" min={20} max={100} value={tpl.watermark?.scale ?? 60}
+                          onChange={(e) => { setTpl({ ...tpl, watermark: { ...tpl.watermark, enabled: true, scale: Number(e.target.value) } }); setDirty(true) }}
+                          className="mt-1 w-full" />
+                      </label>
+                      <div className="col-span-2 flex flex-wrap items-center gap-2">
+                        <button type="button" onClick={() => { setWmEdit((v) => !v); setSelectedId(null) }}
+                          className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${wmEdit ? 'border-amber-500 bg-amber-50 text-amber-800' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'}`}>
+                          {wmEdit ? 'Done moving watermark' : 'Move / resize watermark with mouse'}
+                        </button>
+                        <button type="button" className="text-xs text-blue-600 underline"
+                          onClick={() => { setTpl({ ...tpl, watermark: { ...tpl.watermark, enabled: true, x: 50, y: 50 } }); setDirty(true) }}>
+                          centre it
+                        </button>
+                      </div>
+                      {wmEdit && <p className="col-span-2 text-[11px] text-amber-700">Drag the logo to move it; drag its orange corner to resize. Items under it can&apos;t be moved until you press Done.</p>}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
         )}
       </div>
+      {tpl && (
+        <div className="lg:col-span-2">
+          <DesignLibrary<CardTemplate>
+            type={(audience === 'admit' ? 'admit' : `id_${audience}`) as DesignDocType}
+            what={audience === 'admit' ? 'admit card' : 'ID card'}
+            current={() => tpl}
+            onLoad={(data, name) => {
+              setTpl({ ...data, elements: Array.isArray(data.elements) ? data.elements : [] })
+              setSelectedId(null); setDirty(true)
+              setMsg({ ok: true, text: `"${name}" is in the editor. Press Save to make it the default design, or just pick it on the print page.` })
+            }}
+          />
+        </div>
+      )}
     </div>
   )
 }
@@ -475,16 +580,52 @@ function ElementProps({ el, fields, onChange, onDelete, onDup, onBump }: {
       )}
 
       {(el.type === 'field' || el.type === 'text') && (
-        <div className="grid grid-cols-2 gap-2">
-          <label className="text-xs text-gray-600">Font size (pt){num('fontSize')}</label>
-          <label className="text-xs text-gray-600">Align
-            <select value={el.align || 'left'} onChange={(e) => onChange({ align: e.target.value as any })} className={`${inputCls} mt-1 w-full`}>
-              <option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-2 text-xs text-gray-600"><input type="checkbox" checked={!!el.bold} onChange={(e) => onChange({ bold: e.target.checked })} /> Bold</label>
-          <label className="flex items-center gap-2 text-xs text-gray-600"><input type="checkbox" checked={!!el.italic} onChange={(e) => onChange({ italic: e.target.checked })} /> Italic</label>
-          <label className="flex items-center gap-2 text-xs text-gray-600">Text color<input type="color" value={el.color || '#374151'} onChange={(e) => onChange({ color: e.target.value })} className="h-7 w-10 rounded border border-gray-300" /></label>
+        <div>
+          {el.type === 'field' && el.label ? <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500">Value style</p> : null}
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-xs text-gray-600">Font size (pt){num('fontSize')}</label>
+            <label className="text-xs text-gray-600">Align
+              <select value={el.align || 'left'} onChange={(e) => onChange({ align: e.target.value as any })} className={`${inputCls} mt-1 w-full`}>
+                <option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
+              </select>
+            </label>
+            <label className="text-xs text-gray-600">Font type
+              <select value={el.font || 'sans'} onChange={(e) => onChange({ font: e.target.value as any })} className={`${inputCls} mt-1 w-full`}>
+                <option value="sans">Sans (Arial)</option><option value="serif">Serif (Times)</option><option value="mono">Mono (Courier)</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-gray-600">Text color<input type="color" value={el.color || '#374151'} onChange={(e) => onChange({ color: e.target.value })} className="h-7 w-10 rounded border border-gray-300" /></label>
+            <label className="flex items-center gap-2 text-xs text-gray-600"><input type="checkbox" checked={!!el.bold} onChange={(e) => onChange({ bold: e.target.checked })} /> Bold</label>
+            <label className="flex items-center gap-2 text-xs text-gray-600"><input type="checkbox" checked={!!el.italic} onChange={(e) => onChange({ italic: e.target.checked })} /> Italic</label>
+          </div>
+        </div>
+      )}
+      {el.type === 'field' && el.label && (
+        <div className="rounded-lg border border-gray-200 bg-gray-50/60 p-2">
+          <div className="mb-1 flex items-center justify-between">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Title (&quot;{el.label}&quot;) style</p>
+            {hasLabelStyle(el) && (
+              <button type="button" className="text-[11px] text-blue-600 underline"
+                onClick={() => onChange({ labelColor: undefined, labelSize: undefined, labelBold: undefined, labelItalic: undefined, labelFont: undefined })}>
+                same as value
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-xs text-gray-600">Font size (pt)
+              <input type="number" step={0.5} value={el.labelSize ?? (el.fontSize ?? 8)} onChange={(e) => onChange({ labelSize: Number(e.target.value) })} className={`${inputCls} mt-1 w-full`} />
+            </label>
+            <label className="text-xs text-gray-600">Font type
+              <select value={el.labelFont ?? el.font ?? 'sans'} onChange={(e) => onChange({ labelFont: e.target.value as any })} className={`${inputCls} mt-1 w-full`}>
+                <option value="sans">Sans (Arial)</option><option value="serif">Serif (Times)</option><option value="mono">Mono (Courier)</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-gray-600">Title color<input type="color" value={el.labelColor ?? el.color ?? '#374151'} onChange={(e) => onChange({ labelColor: e.target.value })} className="h-7 w-10 rounded border border-gray-300" /></label>
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-1.5 text-xs text-gray-600"><input type="checkbox" checked={el.labelBold ?? !!el.bold} onChange={(e) => onChange({ labelBold: e.target.checked })} /> Bold</label>
+              <label className="flex items-center gap-1.5 text-xs text-gray-600"><input type="checkbox" checked={el.labelItalic ?? !!el.italic} onChange={(e) => onChange({ labelItalic: e.target.checked })} /> Italic</label>
+            </div>
+          </div>
         </div>
       )}
 

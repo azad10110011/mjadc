@@ -149,7 +149,8 @@ export function DataTable({
 
   return (
     <div className="rounded-lg border border-gray-200">
-    <div ref={wrapRef} onScroll={() => syncScroll(wrapRef.current, barRef.current)} className="overflow-x-auto rounded-lg">
+    <div ref={wrapRef} onScroll={() => syncScroll(wrapRef.current, barRef.current)} className="overflow-x-auto rounded-lg"
+      data-hscroll-own={stickyScrollbar ? '' : undefined}>
       <table className="min-w-full divide-y divide-gray-200">
         <thead className="bg-gray-50">
           <tr>

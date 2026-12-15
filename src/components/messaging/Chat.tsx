@@ -7,7 +7,8 @@
 // Message files are private: they are fetched with the login token and shown from a blob URL.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Ban, Camera, ImageIcon, Loader2, Mic, Paperclip, Play, Send, Trash2, Video, X } from 'lucide-react'
+import { Ban, Camera, ImageIcon, Loader2, Mic, Paperclip, Phone, Play, Send, Trash2, Video, X } from 'lucide-react'
+import { useCalls } from '@/components/calls/CallProvider'
 import { API_BASE, api } from '@/lib/api'
 import { compressImage } from '@/lib/imageCompress'
 import { AuthImage, ImageViewer } from '@/components/media/PrivateImages'
@@ -396,7 +397,7 @@ function videoDuration(file: File): Promise<number | null> {
 // ------------------------------------------------------------------ conversation view
 
 interface ParticipantPayload {
-  thread: { id: number; subject: string | null; my_side: 'student' | 'teacher'; other_name: string }
+  thread: { id: number; subject: string | null; my_side: 'student' | 'teacher'; other_name: string; type?: 'st' | 'staff' }
   messages: ChatMessage[]
   can_send: boolean
   frozen_reason: string | null
@@ -425,6 +426,9 @@ export function ChatView({ threadId, myUserId, mode = 'participant', header, onA
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
   const [viewing, setViewing] = useState<ChatMessage | null>(null)
+  // Session 40: audio / video call buttons (participants only, when admin allows that call type)
+  const calls = useCalls()
+  const [threadType, setThreadType] = useState<'st' | 'staff' | null>(null)
   // admin view of a staff ↔ staff conversation: right side = the second person, labels = names
   const [staffPair, setStaffPair] = useState<AdminPayload['thread'] | null>(null)
   const lastId = useRef(0)
@@ -459,6 +463,7 @@ export function ChatView({ threadId, myUserId, mode = 'participant', header, onA
         if (!alive) return
         setTitle(r.data.thread.other_name)
         setSubtitle(r.data.thread.subject || '')
+        setThreadType(r.data.thread.type || 'st')
         setCanSend(r.data.can_send)
         setFrozen(r.data.frozen_reason)
         merge(r.data.messages, true)
@@ -526,6 +531,18 @@ export function ChatView({ threadId, myUserId, mode = 'participant', header, onA
           <div className="min-w-0">
             <p className="truncate font-semibold text-gray-900">{title}</p>
             {subtitle && <p className="truncate text-xs text-gray-500">{subtitle}</p>}
+          </div>
+        )}
+        {mode === 'participant' && calls?.config && threadType && calls.config[threadType].enabled && (
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button type="button" aria-label="Audio call" title="Audio call" disabled={calls.busy || !canSend}
+              onClick={() => void calls.startCall(threadId, 'audio', title)}
+              className="rounded-full p-2.5 text-blue-700 hover:bg-blue-50 disabled:opacity-40"><Phone className="h-5 w-5" /></button>
+            {calls.config[threadType].video && (
+              <button type="button" aria-label="Video call" title="Video call" disabled={calls.busy || !canSend}
+                onClick={() => void calls.startCall(threadId, 'video', title)}
+                className="rounded-full p-2.5 text-blue-700 hover:bg-blue-50 disabled:opacity-40"><Video className="h-5 w-5" /></button>
+            )}
           </div>
         )}
       </div>

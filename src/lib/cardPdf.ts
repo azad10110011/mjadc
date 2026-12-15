@@ -2,9 +2,17 @@
 // element by element at the same millimetre positions the designer and the print view use.
 import type jsPDF from 'jspdf'
 import autoTable from 'jspdf-autotable'
-import { CardElement, CardTemplate, Person, RoutineRow, elementText } from '@/lib/idcard'
+import { CardElement, CardTemplate, Person, RoutineRow, elementText, watermarkSettings, hasLabelStyle, fieldLabelValue } from '@/lib/idcard'
 
 const PT_TO_MM = 0.3528
+
+/** jsPDF built-in font for a FontKey. */
+function pdfFont(f?: string): string {
+  return f === 'serif' ? 'times' : f === 'mono' ? 'courier' : 'helvetica'
+}
+function fStyle(bold?: boolean, italic?: boolean): string {
+  return bold && italic ? 'bolditalic' : bold ? 'bold' : italic ? 'italic' : 'normal'
+}
 
 export interface CardPdfImages {
   photo?: HTMLImageElement | null
@@ -74,7 +82,7 @@ function boxFillAndBorder(doc: jsPDF, el: CardElement, x: number, y: number) {
 function drawText(doc: jsPDF, el: CardElement, text: string, x: number, y: number) {
   if (!text) return
   const fs = el.fontSize || 8
-  doc.setFont('helvetica', el.bold && el.italic ? 'bolditalic' : el.bold ? 'bold' : el.italic ? 'italic' : 'normal')
+  doc.setFont(pdfFont(el.font), fStyle(el.bold, el.italic))
   doc.setFontSize(fs)
   doc.setTextColor(...rgb(el.color, [55, 65, 81]))
   const pad = 0.4
@@ -91,6 +99,55 @@ function drawText(doc: jsPDF, el: CardElement, text: string, x: number, y: numbe
     doc.text(ln, tx, by, { align })
     by += lineH
   }
+}
+
+/**
+ * Session 55: draw a labelled field whose title ("Name:") is styled differently from its value.
+ * Left-aligned only; the value wraps after the label on the first line, then at full width.
+ */
+function drawFieldText(doc: jsPDF, el: CardElement, label: string, value: string, x: number, y: number) {
+  const pad = 0.4
+  const vSize = el.fontSize || 8
+  const lSize = el.labelSize ?? vSize
+  const lineH = Math.max(vSize, lSize) * PT_TO_MM * 1.15
+  const innerW = Math.max(1, el.w - pad * 2)
+  const maxLines = Math.max(1, Math.floor((el.h + 0.01) / lineH))
+  const labelStr = label ? label + ' ' : ''
+  // Measure the label at its own font/size.
+  doc.setFont(pdfFont(el.labelFont ?? el.font), fStyle(el.labelBold ?? el.bold, el.labelItalic ?? el.italic))
+  doc.setFontSize(lSize)
+  const labelW = labelStr ? doc.getTextWidth(labelStr) : 0
+  // Wrap the value: first line in the space left of the label, later lines at full width.
+  doc.setFont(pdfFont(el.font), fStyle(el.bold, el.italic))
+  doc.setFontSize(vSize)
+  const words = String(value).split(/\s+/).filter(Boolean)
+  const lines: string[] = []
+  let cur = ''
+  let avail = Math.max(1, innerW - labelW)
+  for (const w of words) {
+    const test = cur ? cur + ' ' + w : w
+    if (!cur || doc.getTextWidth(test) <= avail) { cur = test }
+    else { lines.push(cur); cur = w; avail = innerW }
+  }
+  if (cur || lines.length === 0) lines.push(cur)
+  const valLines = lines.slice(0, maxLines)
+  const total = valLines.length * lineH
+  let by = y + (el.h - total) / 2 + lineH * 0.78
+  // Label on the first baseline.
+  if (labelStr) {
+    doc.setFont(pdfFont(el.labelFont ?? el.font), fStyle(el.labelBold ?? el.bold, el.labelItalic ?? el.italic))
+    doc.setFontSize(lSize)
+    doc.setTextColor(...rgb(el.labelColor ?? el.color, [55, 65, 81]))
+    doc.text(labelStr, x + pad, by)
+  }
+  // Value lines.
+  doc.setFont(pdfFont(el.font), fStyle(el.bold, el.italic))
+  doc.setFontSize(vSize)
+  doc.setTextColor(...rgb(el.color, [55, 65, 81]))
+  valLines.forEach((ln, i) => {
+    doc.text(ln, i === 0 ? x + pad + labelW : x + pad, by)
+    by += lineH
+  })
 }
 
 function drawContain(doc: jsPDF, img: HTMLImageElement, el: CardElement, x: number, y: number, maxPx: number) {
@@ -121,10 +178,17 @@ export function drawCardPdf(
         doc.rect(x, y, el.w, Math.max(el.h, 0.3), 'F')
         break
       case 'field':
-      case 'text':
+      case 'text': {
         boxFillAndBorder(doc, el, x, y)
-        drawText(doc, el, elementText(el, person, audience), x, y)
+        // Session 55: a labelled, left-aligned field with its own title style draws label + value separately.
+        const seg = fieldLabelValue(el, person, audience)
+        if (el.type === 'field' && seg && seg.label && (hasLabelStyle(el) || el.font) && (el.align || 'left') === 'left') {
+          drawFieldText(doc, el, seg.label, seg.value, x, y)
+        } else {
+          drawText(doc, el, elementText(el, person, audience), x, y)
+        }
         break
+      }
       case 'photo': {
         const url = images.photo ? imageData(images.photo, 400, el.w / el.h, true) : null
         if (url) doc.addImage(url, 'JPEG', x, y, el.w, el.h)
@@ -163,6 +227,27 @@ export function drawCardPdf(
           rowPageBreak: 'avoid',
         })
         break
+      }
+    }
+  }
+  // Logo watermark (Session 55): a faint overlay (centre at x / y % — Session 57) drawn last, so filled boxes / tables can't hide it.
+  const wm = watermarkSettings(tpl, !!images.logo)
+  const gs = (doc as unknown as { GState?: new (o: { opacity: number }) => unknown; setGState?: (g: unknown) => void })
+  // Drawn on top, so it is only drawn when transparency is available (never a solid logo over the card).
+  if (wm && images.logo && gs.GState && gs.setGState) {
+    const url = imageData(images.logo, 240, null, false)
+    if (url) {
+      const ar = images.logo.naturalWidth / images.logo.naturalHeight || 1
+      let w = (tpl.width_mm * wm.scale) / 100
+      let h = w / ar
+      const maxH = (tpl.height_mm * wm.scale) / 100
+      if (h > maxH) { h = maxH; w = h * ar }
+      try {
+        gs.setGState!(new gs.GState!({ opacity: wm.opacity }))
+        const cx = ox + (tpl.width_mm * wm.x) / 100, cy = oy + (tpl.height_mm * wm.y) / 100
+        doc.addImage(url, 'PNG', cx - w / 2, cy - h / 2, w, h)
+      } finally {
+        gs.setGState!(new gs.GState!({ opacity: 1 }))
       }
     }
   }

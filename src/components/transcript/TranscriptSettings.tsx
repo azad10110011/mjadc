@@ -8,7 +8,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, Card, CardContent } from '@/components/ui'
 import { api } from '@/lib/api'
 import { ArrowUp, ArrowDown, X, Plus, Settings2, ChevronDown, RotateCcw, Save, Undo2, Move, Crosshair, MousePointerClick, Palette, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react'
-import { TranscriptSheet, type TranscriptData } from './TranscriptGenerator'
+import { TranscriptSheet, type SavedTranscriptDesign, type TranscriptData } from './TranscriptGenerator'
+import { DesignLibrary } from '@/components/designs/DesignLibrary'
+import type { DocDesign } from '@/lib/docDesign'
 import { BOX_H, BOX_W, BUILTIN_FIELDS, CHIP_PARTS, FONTS, MARK_COLS, PART_FS, partLabel, type PartStyle, DEFAULT_TRANSCRIPT_CONFIG, ELEMENTS, MAX_SHIFT, elementDef, moveKey, fieldLabel, normalizeConfig, saveTranscriptConfig, type ElementKey, type ElementStyle, type TranscriptConfig } from './transcriptConfig'
 
 const SAMPLE: TranscriptData = {
@@ -29,9 +31,13 @@ const SHOW_LABELS: [keyof TranscriptConfig['show'], string][] = [
   ['photo', 'Student photo'], ['qr', 'QR code'], ['grading', 'Grading System table'], ['summary', 'GPA / Grade row'], ['position', 'Position'],
 ]
 
-interface Props { config: TranscriptConfig; logoSrc: string; sample?: TranscriptData; onSaved: () => void }
+interface Props {
+  config: TranscriptConfig; logoSrc: string; sample?: TranscriptData; onSaved: () => void
+  /** The colour theme now in use (Session 59: stored with a saved design; loading a saved design sets it). */
+  design?: DocDesign; onDesignLoad?: (d: DocDesign) => void
+}
 
-export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) {
+export function TranscriptSettings({ config, logoSrc, sample, onSaved, design, onDesignLoad }: Props) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<TranscriptConfig>(config)
   const [customLabels, setCustomLabels] = useState<string[]>([])
@@ -501,6 +507,16 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
                 <Button variant="secondary" onClick={() => setDraft(config)} disabled={!dirty}><Undo2 className="mr-1 h-4 w-4" /> Undo changes</Button>
                 <Button variant="ghost" onClick={() => setDraft(normalizeConfig(DEFAULT_TRANSCRIPT_CONFIG))}><RotateCcw className="mr-1 h-4 w-4" /> Reset to default</Button>
               </div>
+
+              <DesignLibrary<SavedTranscriptDesign>
+                type="transcript" what="transcript"
+                current={() => ({ config: draft, ...(design ? { design } : {}) })}
+                onLoad={(data, name) => {
+                  setDraft(normalizeConfig(data?.config ?? {}))
+                  if (data?.design && onDesignLoad) onDesignLoad(data.design)
+                  setMsg({ ok: true, text: `"${name}" is in the editor. Press Save settings (and Save in Design & orientation) to make it the default, or just pick it above the transcripts.` })
+                }}
+              />
             </div>
 
             {/* ---- live preview (A4, zoom 50–125 %); on top on smaller screens, beside the settings (sticky) on wide ones ---- */}
@@ -552,7 +568,7 @@ export function TranscriptSettings({ config, logoSrc, sample, onSaved }: Props) 
                   <style>{`.ts-design{touch-action:none;user-select:none}.ts-design img{-webkit-user-drag:none}.ts-design [data-el]{cursor:${draggingKey ? 'grabbing' : 'grab'}}.ts-design [data-el]:hover{outline:2px dashed rgba(37,99,235,.55);outline-offset:1px}${sel ? `.ts-design [data-el="${sel}"]{outline:3px solid #2563eb !important;outline-offset:2px}` : ''}${selField ? `.ts-design [data-el="${selField.replace(/"/g, '')}"]{outline:3px solid #2563eb !important;outline-offset:2px}` : ''}${selSub ? `.ts-design [data-sub="${selSub.replace(/"/g, '')}"]{outline:2px solid #f59e0b !important;outline-offset:-1px}` : ''}${selMove && selMove !== sel && !selField ? `.ts-design [data-el="${selMove}"]{outline:2px dashed #2563eb;outline-offset:3px}` : ''}`}</style>
                 )}
                 <div style={{ width: '210mm', transform: `scale(${PREVIEW_SCALE})`, transformOrigin: 'top left' }}>
-                  <TranscriptSheet t={sample || SAMPLE} logoSrc={logoSrc} config={draft} qr={draft.show.qr ? PREVIEW_QR : undefined} />
+                  <TranscriptSheet t={sample || SAMPLE} logoSrc={logoSrc} config={draft} design={design} qr={draft.show.qr ? PREVIEW_QR : undefined} />
                 </div>
                 {mode === 'design' && rbox && boxKey && (
                   <>

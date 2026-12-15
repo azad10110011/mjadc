@@ -74,6 +74,8 @@ function ExamFeeCollectionInner() {
   const [lookupWillPay, setLookupWillPay] = useState("");
   const [statusMap, setStatusMap] = useState<Record<string, StudentStatus>>({});
   const [totalFee, setTotalFee] = useState(0);
+  // Session 46: classes where the fee is applied to selected students only (class => user ids)
+  const [appliedMap, setAppliedMap] = useState<Record<string, number[]>>({});
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
 
@@ -128,7 +130,7 @@ function ExamFeeCollectionInner() {
       const usersHtml = (repData.by_user || [])
         .map((u: any) => "<tr><td>" + (u.name || "-") + "</td><td>" + u.collections + "</td><td>" + fmt(Number(u.total)) + "</td></tr>")
         .join("");
-      w.document.write('<html><head><title>' + title + '</title></head><body style="font-family:Times New Roman;padding:24px">' +
+      w.document.write('<html><head><title>' + title + '</title><style>@page{margin:0}body{margin:0;padding:12mm;-webkit-box-decoration-break:clone;box-decoration-break:clone}</style></head><body style="font-family:Times New Roman">' +
         '<h2 style="text-align:center;margin:0">Miah Jinnah Alam Degree College</h2>' +
         '<h3 style="text-align:center;margin:4px 0 16px">' + title + '</h3>' +
         '<p><b>Total:</b> ' + fmt(repData.total) + ' &nbsp; <b>Payments:</b> ' + repData.count + '</p>' +
@@ -199,10 +201,11 @@ function ExamFeeCollectionInner() {
       // due for this student across the current year's exams
       const st = await api.post<{
         status: number;
-        data: { total_fee: number; students: Record<string, StudentStatus> };
-      }>("/admin/exam-fees/status", { year: currentYear, exam_name: res.data.default_exam });
+        data: { total_fee: number; students: Record<string, StudentStatus>; applied?: Record<string, number[]> };
+      }>("/admin/exam-fees/status", { year: currentYear, exam_name: res.data.default_exam, class: res.data.class });
       setTotalFee(st.data?.total_fee || 0);
       setStatusMap(st.data?.students || {});
+      setAppliedMap(st.data?.applied || {});
       setLookupAmount("");
       setLookupWillPay("");
     } catch (e: any) {
@@ -217,9 +220,13 @@ function ExamFeeCollectionInner() {
 
   const saveCollection = async () => {
     if (!lookupStudent) return;
-    const amt = Number(lookupAmount);
+    // Session 48: blank = the full amount still due (what the "Due" line shows)
+    const dueNow = Number(statusMap[String(lookupStudent.user_id)]?.due ?? totalFee) || 0;
+    const amt = lookupAmount.trim() === "" ? dueNow : Number(lookupAmount);
     if (!amt || amt <= 0) {
-      alert("Enter the payment amount");
+      alert(lookupAmount.trim() === ""
+        ? "Nothing is due for this student (or no fee amount is set for this exam). Enter the payment amount."
+        : "Enter the payment amount");
       return;
     }
     setSaving(true);
@@ -246,6 +253,11 @@ function ExamFeeCollectionInner() {
     }
   };
 
+  const feeNotApplied = !!lookupStudent
+    && !statusMap[String(lookupStudent.user_id)]
+    && Array.isArray(appliedMap[lookupStudent.class])
+    && !appliedMap[lookupStudent.class].includes(Number(lookupStudent.user_id));
+
   const filtered = (todayData?.rows || []).filter(
     (r: any) =>
       (listClass === "all" || r.class === listClass) &&
@@ -266,7 +278,7 @@ function ExamFeeCollectionInner() {
             `<tr><td>${r.student_id || "-"}</td><td>${r.student_name || "-"}</td><td>${r.class || "-"}</td><td>${r.student_group || "-"}</td><td>${fmt(Number(r.amount))}</td><td>${r.collector_name || "-"}</td><td>${new Date(r.collected_at).toLocaleTimeString()}</td></tr>`,
         )
         .join("");
-      w.document.write(`<html><head><title>${title}</title></head><body style="font-family:Times New Roman;padding:24px">
+      w.document.write(`<html><head><title>${title}</title><style>@page{margin:0}body{margin:0;padding:12mm;-webkit-box-decoration-break:clone;box-decoration-break:clone}</style></head><body style="font-family:Times New Roman">
         <h2 style="text-align:center;margin:0">Miah Jinnah Alam Degree College</h2>
         <h3 style="text-align:center;margin:4px 0 16px">${title}</h3>
         <p><b>Total:</b> ${fmt(filteredTotal)} &nbsp; <b>Payments:</b> ${rows.length}</p>
@@ -341,7 +353,7 @@ function ExamFeeCollectionInner() {
                     type="number"
                     value={lookupAmount}
                     onChange={(e) => setLookupAmount(e.target.value)}
-                    placeholder={totalFee ? `Full: ${fmt(totalFee)}` : "e.g. 500"}
+                    placeholder={(statusMap[String(lookupStudent.user_id)]?.due ?? totalFee) ? `Full: ${fmt(statusMap[String(lookupStudent.user_id)]?.due ?? totalFee)}` : "e.g. 500"}
                   />
                 </div>
               )}
@@ -360,11 +372,21 @@ function ExamFeeCollectionInner() {
                   </div>
                   <div>
                     <span className="text-gray-500">Due: </span>
-                    <span className="font-semibold text-red-600">
-                      {fmt(statusMap[String(lookupStudent.user_id)]?.due ?? totalFee)}
-                    </span>
+                    {feeNotApplied ? (
+                      <span className="font-semibold text-gray-500">Fee not applied</span>
+                    ) : (
+                      <span className="font-semibold text-red-600">
+                        {fmt(statusMap[String(lookupStudent.user_id)]?.due ?? totalFee)}
+                      </span>
+                    )}
                   </div>
                 </div>
+                {feeNotApplied && (
+                  <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-800">
+                    This exam fee is not applied to this student (Exam Fee Set › Apply Fee to Students), so they owe nothing.
+                    If you still collect, the fee becomes applied to them.
+                  </p>
+                )}
                 {Number(lookupAmount) > 0 &&
                   totalFee > 0 &&
                   Number(lookupAmount) < (statusMap[String(lookupStudent.user_id)]?.due ?? totalFee) && (

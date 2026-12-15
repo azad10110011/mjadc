@@ -15,11 +15,15 @@ import { useExamNames, useGroupOptions } from '@/lib/catalog'
 import { api, UPLOAD_BASE } from '@/lib/api'
 import { photoUrl } from '@/lib/photo'
 import { Printer, ShieldCheck } from 'lucide-react'
-import { DEFAULT_TRANSCRIPT_CONFIG, elementVars, infoRows, partCss, useTranscriptConfig, type TranscriptConfig } from './transcriptConfig'
+import { DEFAULT_TRANSCRIPT_CONFIG, elementVars, infoRows, normalizeConfig, partCss, useTranscriptConfig, type TranscriptConfig } from './transcriptConfig'
 import { TranscriptSettings } from './TranscriptSettings'
 import { PositionScopeSelect } from './PositionScope'
 import { DocDesignPanel } from '@/components/docdesign/DocDesignPanel'
 import { DocDesign, DOC_DESIGN_DEFAULTS, docDesignVars } from '@/lib/docDesign'
+import { DesignPicker } from '@/components/designs/DesignPicker'
+import { usePickedDesign } from '@/lib/designLibrary'
+
+export interface SavedTranscriptDesign { config: TranscriptConfig; design?: DocDesign }
 
 /** A part mark: number, 'A' = absent in that part, null = subject has no such part. */
 const ALL_GROUPS = [{ value: '', label: 'All Groups' }]
@@ -150,6 +154,12 @@ export function TranscriptGenerator({ role, title }: Props) {
   const logoSrc = useCollegeLogo()
   const [config, reloadConfig] = useTranscriptConfig()
   const [design, setDesign] = useState<DocDesign>(DOC_DESIGN_DEFAULTS.transcript)
+  // Session 59: a saved design picked for this print, else the default (saved) design.
+  const pick = usePickedDesign<SavedTranscriptDesign>('transcript')
+  const printConfig: TranscriptConfig = pick.picked ? normalizeConfig(pick.picked.data?.config ?? {}) : config
+  const printDesign: DocDesign = pick.picked
+    ? { ...DOC_DESIGN_DEFAULTS.transcript, ...(pick.picked.data?.design ?? (role === 'admin' ? design : {})) }
+    : design
 
   const years = Array.from({ length: 25 }, (_, i) => ({ value: String(2026 + i), label: String(2026 + i) }))
   const examOptions = cls ? EXAM_NAMES[cls]?.map((e) => ({ value: e, label: e })) : []
@@ -200,6 +210,9 @@ export function TranscriptGenerator({ role, title }: Props) {
             <Select label="Group (Optional)" options={groupOptions} value={group} onChange={(e) => setGroup(e.target.value)} />
             <Input label="Student ID (Optional)" value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="Leave empty for all" />
           </div>
+          <DesignPicker list={pick.list} pickedId={pick.pickedId} setPickedId={pick.setPickedId}
+            loaded={pick.loaded} failed={pick.failed}
+            note="The transcripts below and Print / PDF use this saved design. Choose Default design to go back." />
           <div className="flex flex-wrap gap-2">
             <Button variant="primary" onClick={handleGenerate} disabled={loading || !cls || !examName || !year}>
               {loading ? 'Generating...' : 'Generate Transcript'}
@@ -236,7 +249,7 @@ export function TranscriptGenerator({ role, title }: Props) {
       {role === 'admin' && (
         <>
           <DocDesignPanel type="transcript" value={design} onChange={setDesign} />
-          <TranscriptSettings config={config} logoSrc={logoSrc} sample={transcripts[0]} onSaved={reloadConfig} />
+          <TranscriptSettings config={config} logoSrc={logoSrc} sample={transcripts[0]} onSaved={reloadConfig} design={design} onDesignLoad={setDesign} />
         </>
       )}
 
@@ -248,12 +261,12 @@ export function TranscriptGenerator({ role, title }: Props) {
                 {t.name} ({t.student_id}) — online verify:{' '}
                 <b className={t.verify_enabled ? 'on' : 'off'}>{t.verify_enabled ? 'ON' : 'OFF'}</b>
               </div>
-              <TranscriptSheet t={t} logoSrc={logoSrc} qr={qrCodes[t.student_id]} config={config} design={design} />
+              <TranscriptSheet t={t} logoSrc={logoSrc} qr={qrCodes[t.student_id]} config={printConfig} design={printDesign} />
             </div>
           ))}
         </div>
       )}
-      <style jsx global>{`@media print { @page { size: A4 ${design.orientation}; margin: 0; } }`}</style>
+      <style jsx global>{`@media print { @page { size: A4 ${printDesign.orientation}; margin: 0; } }`}</style>
 
       <style jsx>{`
         .ts-container {

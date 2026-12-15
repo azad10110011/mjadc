@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
+import { COLLEGE, COLLEGE_ADDR, loadLogo } from "@/lib/examPdf";
 import { PanelLayout } from "@/components/layout";
 import { Button, Card, CardContent, Input, Select } from "@/components/ui";
 import { useExamNames } from "@/lib/catalog";
@@ -94,6 +96,11 @@ export default function AdminExamRoutinePage() {
   const [labelBySubject, setLabelBySubject] = useState<
     Record<string, string>
   >({});
+  // Session 47: subjects with 2+ papers in this exam are offered paper by paper
+  // ("107 English-1", "108 English-2") so each paper can sit on its own date.
+  const [paperOptions, setPaperOptions] = useState<
+    Record<string, SubjectOption[]>
+  >({});
   useEffect(() => {
     let active = true;
     if (!cls || !examName) return;
@@ -146,13 +153,21 @@ export default function AdminExamRoutinePage() {
         );
         const labels: Record<string, string> = {};
         const names = new Set<string>();
+        const papers: Record<string, SubjectOption[]> = {};
         res.data.selections.forEach((sel) => {
           const subjectName = sel.subject_name || nameById.get(sel.subject_id);
           if (!subjectName) return;
           names.add(subjectName);
           if ((papersPerSubject.get(sel.subject_id) || 0) > 1) {
-            // multiple papers of the subject sit in this exam -> show subject
+            // multiple papers of the subject sit in this exam -> one option per paper
             labels[subjectName] = codedLabel.get(subjectName) || subjectName;
+            if (sel.paper_name) {
+              const label = sel.paper_code
+                ? `${sel.paper_code} ${sel.paper_name}`
+                : sel.paper_name;
+              labels[sel.paper_name] = label;
+              (papers[subjectName] ||= []).push({ name: sel.paper_name, label });
+            }
           } else if (sel.paper_name) {
             // exactly one paper examined -> routine shows the paper itself
             labels[subjectName] = sel.paper_code
@@ -162,7 +177,11 @@ export default function AdminExamRoutinePage() {
             labels[subjectName] = codedLabel.get(subjectName) || subjectName;
           }
         });
+        Object.values(papers).forEach((list) =>
+          list.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
+        );
         setLabelBySubject(labels);
+        setPaperOptions(papers);
         setPaperSubjectNames([...names]);
       })
       .catch(() => {
@@ -174,9 +193,20 @@ export default function AdminExamRoutinePage() {
   }, [year, cls, examName]);
 
   const allSubjects = subjectOptions;
-  const availableSubjects = paperSubjectNames
+  const availableSubjects = (paperSubjectNames
     ? allSubjects.filter((s) => paperSubjectNames.includes(s.name))
-    : allSubjects;
+    : allSubjects
+  )
+    .flatMap((s) => paperOptions[s.name] || [s])
+    // same subject name in two groups (English: General + BMT) -> list it once
+    .filter((s, i, all) => all.findIndex((x) => x.name === s.name) === i);
+  // Edit: also keep values saved earlier that are no longer offered (e.g. "English" before it was split)
+  const editOptions = [
+    ...availableSubjects,
+    ...editSubjects
+      .filter((n) => !availableSubjects.some((s) => s.name === n))
+      .map((n) => ({ name: n, label: n })),
+  ];
 
   const fetchEntries = useCallback(async () => {
     if (!cls || !examName) {
@@ -292,68 +322,51 @@ export default function AdminExamRoutinePage() {
 
   const handlePrint = () => window.print();
 
-  const handleDownload = () => {
-    const doc = new jsPDF({
-      orientation: "portrait",
-      unit: "mm",
-      format: "a4",
-    });
+  // Session 49: rows grow with their subject list (autotable) — a date with many subjects no
+  // longer runs into the next row; header repeats on every page; college logo left of the name.
+  const handleDownload = async () => {
+    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const pageW = doc.internal.pageSize.getWidth();
     const margin = 14;
-    let y = 20;
+    const logo = await loadLogo();
+
+    let y = 18;
     doc.setFont("times", "bold");
-    doc.setFontSize(15);
-    doc.text("Miah Jinnah Alam Degree College", pageW / 2, y, {
-      align: "center",
-    });
-    y += 6;
+    doc.setFontSize(16);
+    const nameW = doc.getTextWidth(COLLEGE);
+    const logoSize = 18;
+    const gap = 4;
+    // every heading line centred on the page; the logo sits just left of the college name
+    if (logo) doc.addImage(logo, "PNG", (pageW - nameW) / 2 - gap - logoSize, y - 9, logoSize, logoSize, "college-logo");
+    doc.text(COLLEGE, pageW / 2, y, { align: "center" });
     doc.setFont("times", "normal");
     doc.setFontSize(10);
-    doc.text("Garaganj, Shailkupa, Jhenaidah", pageW / 2, y, {
-      align: "center",
-    });
-    y += 8;
+    doc.text(COLLEGE_ADDR, pageW / 2, y + 5.5, { align: "center" });
+    y += 17;
     doc.setFont("times", "bold");
     doc.setFontSize(12);
-    doc.text(`${examName} Examination - ${year} (Class ${cls})`, pageW / 2, y, {
-      align: "center",
-    });
-    y += 4;
-    doc.setFont("times", "normal");
+    doc.text(`${examName} Examination - ${year} (Class ${cls})`, pageW / 2, y, { align: "center" });
     y += 6;
-    doc.setFontSize(11);
-    doc.text("EXAM ROUTINE", pageW / 2, y, { align: "center" });
-    y += 10;
-
-    doc.setFontSize(10);
-    // table header
-    doc.setFillColor(235, 235, 235);
-    doc.rect(margin, y - 5, pageW - margin * 2, 8, "F");
-    doc.setFont("times", "bold");
-    doc.text("Date", margin + 3, y);
-    doc.text("Day", margin + 55, y);
-    doc.text("Time", margin + 95, y);
-    doc.text("Subjects", margin + 120, y);
-    y += 8;
     doc.setFont("times", "normal");
-    entries.forEach((e) => {
-      const day = new Date(e.exam_date + "T00:00:00").toLocaleDateString(
-        "en-GB",
-        { weekday: "long" },
-      );
-      if (y > 270) {
-        doc.addPage();
-        y = 20;
-      }
-      doc.text(fmtDate(e.exam_date), margin + 3, y);
-      doc.text(day, margin + 55, y);
-      doc.text(e.exam_time || "-", margin + 95, y);
-      doc.text(showList(e.subjects), margin + 120, y, {
-        maxWidth: pageW - margin - 123,
-      });
-      y += 7;
-      doc.setDrawColor(200);
-      doc.line(margin, y - 4, pageW - margin, y - 4);
+    doc.setFontSize(10);
+    doc.text("EXAM ROUTINE", pageW / 2, y, { align: "center" });
+    y += 4;
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin, top: 14, bottom: 14 },
+      head: [["Date", "Day", "Time", "Subjects"]],
+      body: entries.map((e) => [
+        fmtDate(e.exam_date),
+        new Date(e.exam_date + "T00:00:00").toLocaleDateString("en-GB", { weekday: "long" }),
+        e.exam_time || "-",
+        showList(e.subjects),
+      ]),
+      theme: "grid",
+      styles: { font: "times", fontSize: 10, cellPadding: 2.2, valign: "middle", lineColor: [60, 60, 60], lineWidth: 0.2, textColor: [20, 20, 20] },
+      headStyles: { fillColor: [235, 235, 235], textColor: [20, 20, 20], fontStyle: "bold" },
+      columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 26 }, 2: { cellWidth: 18 }, 3: { cellWidth: "auto" } },
+      rowPageBreak: "avoid",
     });
 
     doc.save(`exam-routine-${cls}-${examName}-${year}.pdf`);
@@ -511,7 +524,7 @@ export default function AdminExamRoutinePage() {
                               </td>
                               <td className="px-3 py-2">
                                 <div className="flex max-w-xl flex-wrap gap-2">
-                                  {availableSubjects.map((s) => (
+                                  {editOptions.map((s) => (
                                     <label key={s.name} className="flex items-center gap-1.5 rounded-lg border border-gray-100 bg-white px-2 py-0.5 text-xs">
                                       <input
                                         type="checkbox"
@@ -573,11 +586,18 @@ export default function AdminExamRoutinePage() {
       {/* Printable routine sheet */}
       {cls && examName && entries.length > 0 && (
         <div className="routine-sheet">
-          <h2 className="rs-college">Miah Jinnah Alam Degree College</h2>
-          <p className="rs-address">Garaganj, Shailkupa, Jhenaidah</p>
+          <div className="rs-head">
+            <div className="rs-name">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/college_logo.png" alt="" className="rs-logo" />
+              <h2 className="rs-college">Miah Jinnah Alam Degree College</h2>
+            </div>
+            <p className="rs-address">Garaganj, Shailkupa, Jhenaidah</p>
+          </div>
           <h3 className="rs-title">
             {examName} Examination — {year} (Class {cls})
           </h3>
+          <p className="rs-sub">EXAM ROUTINE</p>
           <table className="rs-table">
             <thead>
               <tr>
@@ -615,6 +635,31 @@ export default function AdminExamRoutinePage() {
           background: white;
           padding: 24px;
           border: 1px solid #ddd;
+        }
+        /* all heading lines centred on the page; the logo hangs to the left of the name */
+        .rs-head {
+          text-align: center;
+          margin-bottom: 4px;
+        }
+        .rs-name {
+          position: relative;
+          display: inline-block;
+        }
+        .rs-logo {
+          position: absolute;
+          right: 100%;
+          top: 50%;
+          transform: translateY(-50%);
+          margin-right: 12px;
+          height: 60px;
+          width: 60px;
+          object-fit: contain;
+        }
+        .rs-sub {
+          text-align: center;
+          font-size: 13px;
+          letter-spacing: 1px;
+          margin: -8px 0 12px;
         }
         .rs-college {
           text-align: center;
@@ -669,10 +714,21 @@ export default function AdminExamRoutinePage() {
           }
           .routine-sheet {
             border: none;
-            padding: 0;
+            /* white border on every printed page (the page margin is 0 so no URL is printed) */
+            padding: 12mm;
+            -webkit-box-decoration-break: clone;
+            box-decoration-break: clone;
           }
+          .rs-table thead {
+            display: table-header-group;
+          }
+          .rs-table tr {
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+          /* margin 0 = no URL / date at the paper edges; the border comes from body padding (globals.css) */
           @page {
-            margin: 12mm;
+            margin: 0;
           }
         }
       `}</style>

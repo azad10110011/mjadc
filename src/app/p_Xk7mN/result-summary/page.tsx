@@ -4,7 +4,7 @@
 // Year / Class / Exam / Group, include failed students or not, sort by merit position / ID / roll / name.
 // GPA, fail, absent and optional rules come from the backend transcript builder.
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState, type CSSProperties } from 'react'
 import { PanelLayout } from '@/components/layout'
 import { Button, Select, Card, CardContent } from '@/components/ui'
 import { useExamNames } from '@/lib/catalog'
@@ -13,6 +13,11 @@ import { useGroupOptions } from '@/lib/catalog'
 import { Printer } from 'lucide-react'
 import { COLLEGE_ADDRESS, COLLEGE_NAME, useCollegeLogo } from '@/components/transcript/TranscriptGenerator'
 import { PositionScopeSelect } from '@/components/transcript/PositionScope'
+import { DUE_FILTER_OPTIONS, DueBadges, dueFilterLabel, type DueStatus } from '@/lib/dues'
+import { SummarySettings } from '@/components/summary/SummarySettings'
+import { normalizeSummaryConfig, summaryVars, useSummaryConfig, type SummaryConfig } from '@/components/summary/summaryConfig'
+import { DesignPicker } from '@/components/designs/DesignPicker'
+import { usePickedDesign } from '@/lib/designLibrary'
 
 interface SubjectCell {
   subject: string
@@ -38,12 +43,14 @@ interface Row {
   failed_subjects: string[]
   position: number | null
   merit_index: number
+  dues?: DueStatus | null
 }
 
 interface GroupStat { group: string; appeared: number; passed: number; failed: number; gpa5: number }
 
 interface Summary {
   position_scope?: 'all' | 'group'
+  due_filter?: string
   exam: { id: number; year: string; class: string; exam_name: string }
   group: string
   stats: {
@@ -81,6 +88,37 @@ const cmpNum = (a: string, b: string) => {
 }
 const fmtMarks = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1))
 
+// Session 56: sample report shown while the design panel is open and no summary is generated yet.
+const sampleRow = (i: number, name: string, group: string, marks: number[], gpa: number, grade: string, passed: boolean, position: number | null): Row => ({
+  student_id: String(273001 + i), name, group, class_roll: String(i + 1),
+  subjects: [['Bangla-1', '101'], ['English-1', '107'], ['ICT', '275']].map(([subject, code], k) => {
+    const total = marks[k]
+    const g = total >= 80 ? 'A+' : total >= 70 ? 'A' : total >= 60 ? 'A-' : total >= 50 ? 'B' : total >= 40 ? 'C' : total >= 33 ? 'D' : 'F'
+    return { subject, code, total, grade: g, gpa: 0, absent: false, is_optional: false }
+  }),
+  total_marks: marks.reduce((a, b) => a + b, 0), gpa, gpa_without_optional: gpa, grade, passed,
+  failed_subjects: passed ? [] : ['ICT'], position, merit_index: i, dues: null,
+})
+const SAMPLE_SUMMARY: Summary = {
+  exam: { id: 0, year: String(new Date().getFullYear()), class: '12th', exam_name: 'Pre-Test' },
+  group: '',
+  stats: {
+    registered: 5, appeared: 5, no_result: 0, passed: 4, failed: 1, pass_rate: 80, gpa5: 1,
+    grade_distribution: { 'A+': 1, A: 2, 'A-': 1, B: 0, C: 0, D: 0, F: 1 },
+    by_group: [
+      { group: 'Science', appeared: 3, passed: 3, failed: 0, gpa5: 1 },
+      { group: 'Humanities', appeared: 2, passed: 1, failed: 1, gpa5: 0 },
+    ],
+  },
+  rows: [
+    sampleRow(0, 'Sample Student One', 'Science', [88, 84, 91], 5, 'A+', true, 1),
+    sampleRow(1, 'Sample Student Two', 'Science', [78, 72, 80], 4.5, 'A', true, 2),
+    sampleRow(2, 'Sample Student Three', 'Humanities', [71, 70, 74], 4, 'A', true, 3),
+    sampleRow(3, 'Sample Student Four', 'Science', [62, 64, 66], 3.5, 'A-', true, 4),
+    sampleRow(4, 'Sample Student Five', 'Humanities', [45, 41, 22], 0, 'F', false, null),
+  ],
+}
+
 export default function ResultSummaryPage() {
   const GROUPS = useGroupOptions(GROUPS_BEFORE)
   const EXAM_NAMES = useExamNames()
@@ -88,6 +126,7 @@ export default function ResultSummaryPage() {
   const [cls, setCls] = useState('')
   const [examName, setExamName] = useState('')
   const [group, setGroup] = useState('')
+  const [dueFilter, setDueFilter] = useState('all') // Session 43: payment filter
   const [failMode, setFailMode] = useState('yes')
   const [sortBy, setSortBy] = useState('position')
   const [showSubjects, setShowSubjects] = useState(true)
@@ -95,6 +134,41 @@ export default function ResultSummaryPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const logoSrc = useCollegeLogo()
+  // Session 56: saved design + the draft being edited (draft wins while the design panel is open).
+  const [savedCfg, reloadCfg] = useSummaryConfig()
+  const [draftCfg, setDraftCfg] = useState<SummaryConfig | null>(null)
+  // Session 59: a saved design picked for this print; the editor (draft) still wins while it is open.
+  const pick = usePickedDesign<SummaryConfig>('summary')
+  const pickedCfg = useMemo(() => (pick.picked ? normalizeSummaryConfig(pick.picked.data) : null), [pick.picked])
+  const cfg = draftCfg ?? pickedCfg ?? savedCfg
+  const view = data ?? (draftCfg ? SAMPLE_SUMMARY : null)
+  // Session 57: drag the watermark (move) or its corner (resize) in the report while designing.
+  const reportRef = useRef<HTMLDivElement>(null)
+  const startWmDrag = (e: React.PointerEvent, mode: 'move' | 'size') => {
+    if (!draftCfg || !reportRef.current) return
+    e.preventDefault(); e.stopPropagation()
+    const rect = reportRef.current.getBoundingClientRect()
+    const start = { sx: e.clientX, sy: e.clientY, ...draftCfg.watermark }
+    const c = (n: number, lo: number, hi: number) => Math.round(Math.max(lo, Math.min(hi, n)) * 10) / 10
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - start.sx, dy = ev.clientY - start.sy
+      const patch = mode === 'move'
+        ? { x: c(start.x + (dx / rect.width) * 100, 0, 100), y: c(start.y + (dy / rect.height) * 100, 0, 100) }
+        : { size: c(start.size + ((dx * 2) / rect.width) * 100, 20, 100) }
+      setDraftCfg((d) => (d ? { ...d, watermark: { ...d.watermark, ...patch } } : d))
+    }
+    // no text selection while dragging
+    const prevSelect = document.body.style.userSelect
+    document.body.style.userSelect = 'none'
+    window.getSelection()?.removeAllRanges()
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up)
+      document.body.style.userSelect = prevSelect
+      window.getSelection()?.removeAllRanges()
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
 
   const years = Array.from({ length: 25 }, (_, i) => ({ value: String(2026 + i), label: String(2026 + i) }))
   const examOptions = cls ? EXAM_NAMES[cls]?.map((e) => ({ value: e, label: e })) : []
@@ -105,7 +179,7 @@ export default function ResultSummaryPage() {
     setError('')
     try {
       const res = await api.post<{ data: Summary }>('/admin/result-summary', {
-        year, class: cls, exam_name: examName, ...(group && { group }),
+        year, class: cls, exam_name: examName, ...(group && { group }), due_filter: dueFilter,
       })
       setData(res.data)
     } catch (err: unknown) {
@@ -118,15 +192,15 @@ export default function ResultSummaryPage() {
 
   // Filter (failed students) + sort, done in the browser so changing them is instant
   const rows = useMemo(() => {
-    if (!data) return []
-    const list = data.rows.filter((r) => (failMode === 'no' ? r.passed : failMode === 'only' ? !r.passed : true))
+    if (!view) return []
+    const list = view.rows.filter((r) => (failMode === 'no' ? r.passed : failMode === 'only' ? !r.passed : true))
     const sorted = [...list]
     if (sortBy === 'position') sorted.sort((a, b) => a.merit_index - b.merit_index)
     if (sortBy === 'id') sorted.sort((a, b) => cmpNum(a.student_id, b.student_id))
     if (sortBy === 'roll') sorted.sort((a, b) => cmpNum(a.class_roll || '', b.class_roll || '') || cmpNum(a.student_id, b.student_id))
     if (sortBy === 'name') sorted.sort((a, b) => a.name.localeCompare(b.name))
     return sorted
-  }, [data, failMode, sortBy])
+  }, [view, failMode, sortBy])
 
   // Subject columns: every subject that appears, ordered by code
   const subjectCols = useMemo(() => {
@@ -137,7 +211,7 @@ export default function ResultSummaryPage() {
       .map(([subject, code]) => ({ subject, code }))
   }, [rows])
 
-  const st = data?.stats
+  const st = view?.stats
   const sortLabel = SORT_OPTIONS.find((o) => o.value === sortBy)?.label
   const failLabel = FAIL_OPTIONS.find((o) => o.value === failMode)?.label
 
@@ -153,6 +227,7 @@ export default function ResultSummaryPage() {
               onChange={(e) => { setExamName(e.target.value); setData(null) }}
               placeholder={cls ? 'Select Exam' : 'Select class first'} disabled={!cls} />
             <Select label="Group" options={GROUPS} value={group} onChange={(e) => { setGroup(e.target.value); setData(null) }} />
+            <Select label="Payment" options={DUE_FILTER_OPTIONS} value={dueFilter} onChange={(e) => { setDueFilter(e.target.value); setData(null) }} />
             <Select label="Failed Students" options={FAIL_OPTIONS} value={failMode} onChange={(e) => setFailMode(e.target.value)} />
             <Select label="Sort By" options={SORT_OPTIONS} value={sortBy} onChange={(e) => setSortBy(e.target.value)} />
             <label className="flex items-end gap-2 pb-2 text-sm text-gray-700">
@@ -160,6 +235,9 @@ export default function ResultSummaryPage() {
               Show subject-wise marks
             </label>
           </div>
+          <DesignPicker list={pick.list} pickedId={pick.pickedId} setPickedId={pick.setPickedId}
+            loaded={pick.loaded} failed={pick.failed}
+            note={draftCfg ? 'The design editor is open, so the report shows the editor\'s design. Close it to see this saved design.' : 'The report and Print / PDF use this saved design. Choose Default design to go back.'} />
           <div className="flex flex-wrap gap-2">
             <Button variant="primary" onClick={generate} disabled={loading || !cls || !examName}>
               {loading ? 'Loading...' : 'Generate Summary'}
@@ -180,34 +258,45 @@ export default function ResultSummaryPage() {
         </CardContent>
       </Card>
 
-      {data && st && (
-        <div className="report">
+      <SummarySettings saved={savedCfg} draft={draftCfg} setDraft={setDraftCfg} onSaved={() => { reloadCfg(); setDraftCfg(null) }} />
+
+      {view && st && (
+        <div className="report" ref={reportRef} style={summaryVars(cfg) as CSSProperties}>
+          {cfg.watermark.opacity > 0 && logoSrc && (
+            <div className={`r-wm${draftCfg ? ' edit' : ''}`} style={{ left: `${cfg.watermark.x}%`, top: `${cfg.watermark.y}%`, width: `${cfg.watermark.size}%` }}
+              onPointerDown={draftCfg ? (e) => startWmDrag(e, 'move') : undefined} title={draftCfg ? 'Drag to move the watermark' : undefined}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={logoSrc} alt="" aria-hidden draggable={false} style={{ opacity: cfg.watermark.opacity }} />
+              {draftCfg && <span className="wm-handle no-print" onPointerDown={(e) => startWmDrag(e, 'size')} title="Drag to resize the watermark" />}
+            </div>
+          )}
+          {!data && <p className="sample-tag no-print">Sample preview — generate a summary to see real results</p>}
           <div className="r-head">
-            {logoSrc && (
+            {cfg.show.logo && logoSrc && (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={logoSrc} alt="Logo" className="r-logo" />
             )}
             <div>
               <h2 className="r-college">{COLLEGE_NAME}</h2>
-              <p className="r-addr">{COLLEGE_ADDRESS}</p>
-              <p className="r-title">RESULT SUMMARY</p>
+              {cfg.show.address && <p className="r-addr">{COLLEGE_ADDRESS}</p>}
+              {cfg.title.trim() && <p className="r-title">{cfg.title}</p>}
               <p className="r-exam">
-                {data.exam.exam_name} Examination {data.exam.year} · Class {data.exam.class} · {data.group || 'All Groups'}{data.position_scope === 'group' ? ' · Position within own group' : ''}
+                {view.exam.exam_name} Examination {view.exam.year} · Class {view.exam.class} · {view.group || 'All Groups'}{view.position_scope === 'group' ? ' · Position within own group' : ''}{view.due_filter && view.due_filter !== 'all' ? ` · ${dueFilterLabel(view.due_filter)}` : ''}
               </p>
             </div>
           </div>
 
-          <div className="stats">
+          {cfg.show.stats && <div className="stats">
             <div className="stat"><span>Registered</span><b>{st.registered}</b></div>
             <div className="stat"><span>Appeared</span><b>{st.appeared}</b></div>
             <div className="stat ok"><span>Passed</span><b>{st.passed}</b></div>
             <div className="stat bad"><span>Failed</span><b>{st.failed}</b></div>
             <div className="stat main"><span>Pass Rate</span><b>{st.pass_rate}%</b></div>
             <div className="stat main"><span>GPA 5.00</span><b>{st.gpa5}</b></div>
-          </div>
+          </div>}
 
-          <div className="mini-tables">
-            <table className="mini">
+          {(cfg.show.grades || (cfg.show.groups && st.by_group.length > 1)) && <div className="mini-tables">
+            {cfg.show.grades && <table className="mini">
               <thead>
                 <tr><th colSpan={GRADES.length}>Grade Distribution</th></tr>
                 <tr>{GRADES.map((g) => <th key={g}>{g}</th>)}</tr>
@@ -215,8 +304,8 @@ export default function ResultSummaryPage() {
               <tbody>
                 <tr>{GRADES.map((g) => <td key={g}>{st.grade_distribution[g] ?? 0}</td>)}</tr>
               </tbody>
-            </table>
-            {st.by_group.length > 1 && (
+            </table>}
+            {cfg.show.groups && st.by_group.length > 1 && (
               <table className="mini">
                 <thead>
                   <tr><th>Group</th><th>Appeared</th><th>Passed</th><th>Failed</th><th>Pass %</th><th>GPA 5</th></tr>
@@ -231,12 +320,12 @@ export default function ResultSummaryPage() {
                 </tbody>
               </table>
             )}
-          </div>
+          </div>}
 
-          <p className="r-note">
+          {cfg.show.note && <p className="r-note">
             {failLabel} · Sorted by {sortLabel} · Showing {rows.length} of {st.appeared} student(s)
             {st.no_result > 0 && <> · {st.no_result} registered student(s) have no result for this exam</>}
-          </p>
+          </p>}
 
           <div className="tbl-wrap">
             <table className="sum">
@@ -247,7 +336,7 @@ export default function ResultSummaryPage() {
                   <th>Student ID</th>
                   <th>Roll</th>
                   <th className="l">Name</th>
-                  {!data.group && <th>Group</th>}
+                  {!view.group && <th>Group</th>}
                   {showSubjects && subjectCols.map((c) => (
                     <th key={c.subject} className="subj" title={c.subject}>
                       {c.code ? <>{c.code}<br /></> : null}<span>{c.subject}</span>
@@ -268,8 +357,8 @@ export default function ResultSummaryPage() {
                       <td className="b">{r.position ?? '–'}</td>
                       <td>{r.student_id}</td>
                       <td>{r.class_roll || '–'}</td>
-                      <td className="l nm">{r.name}</td>
-                      {!data.group && <td>{r.group || '–'}</td>}
+                      <td className="l nm">{r.name}{dueFilter !== 'all' || r.dues?.all_clear === false ? <span className="no-print"><DueBadges dues={r.dues} compact /></span> : null}</td>
+                      {!view.group && <td>{r.group || '–'}</td>}
                       {showSubjects && subjectCols.map((c) => {
                         const s = bySubject.get(c.subject)
                         if (!s) return <td key={c.subject} className="na">–</td>
@@ -281,9 +370,9 @@ export default function ResultSummaryPage() {
                           </td>
                         )
                       })}
-                      <td className="b">{fmtMarks(r.total_marks)}</td>
-                      <td className="b">{r.gpa.toFixed(2)}</td>
-                      <td className="b">{r.grade}</td>
+                      <td className="rs">{fmtMarks(r.total_marks)}</td>
+                      <td className="rs">{r.gpa.toFixed(2)}</td>
+                      <td className="rs">{r.grade}</td>
                       <td>
                         {r.passed ? <span className="pass">Passed</span> : (
                           <span className="failtxt" title={r.failed_subjects.join(', ')}>
@@ -300,24 +389,33 @@ export default function ResultSummaryPage() {
               </tbody>
             </table>
           </div>
-          {showSubjects && <p className="r-foot">* Optional subject. A = absent. Red cells = failed subject.</p>}
+          {showSubjects && cfg.show.legend && <p className="r-foot">* Optional subject. A = absent. Red cells = failed subject.</p>}
 
-          <div className="signs">
-            <div className="sign"><div className="line" />Controller of Examinations</div>
-            <div className="sign"><div className="line" />Principal</div>
-          </div>
+          {cfg.show.signatures && <div className="signs">
+            <div className="sign"><div className="line" />{cfg.sign1}</div>
+            <div className="sign"><div className="line" />{cfg.sign2}</div>
+          </div>}
         </div>
       )}
 
       <style jsx>{`
         .report {
+          position: relative;
+          overflow: hidden;
           background: #fff;
           border: 1px solid #e2e8f0;
           border-radius: 12px;
           padding: 20px;
-          font-family: 'Times New Roman', Times, serif;
+          font-family: var(--sm-font);
           color: #0f172a;
         }
+        .report > :not(.r-wm) { position: relative; z-index: 1; }
+        /* a faint overlay on top (Session 57), so shaded table rows can't hide it */
+        .r-wm { position: absolute; transform: translate(-50%, -50%); z-index: 2; pointer-events: none; }
+        .r-wm img { display: block; width: 100%; height: auto; }
+        .r-wm.edit { z-index: 5; pointer-events: auto; cursor: move; outline: 2px dashed #d97706; touch-action: none; user-select: none; }
+        .wm-handle { position: absolute; right: -7px; bottom: -7px; width: 14px; height: 14px; border-radius: 3px; background: #fff; border: 2px solid #d97706; cursor: nwse-resize; }
+        .sample-tag { margin: 0 0 8px; text-align: center; font-size: 11px; color: #92400e; background: #fef3c7; border-radius: 6px; padding: 3px; font-family: Arial, sans-serif; }
         .r-head {
           display: flex;
           align-items: center;
@@ -325,23 +423,21 @@ export default function ResultSummaryPage() {
           gap: 14px;
           text-align: center;
           padding-bottom: 10px;
-          border-bottom: 2px solid #1e3a8a;
+          border-bottom: 2px solid var(--sm-accent);
         }
         .r-logo { height: 62px; width: 62px; object-fit: contain; }
-        .r-college { margin: 0; font-size: 22px; font-weight: bold; color: #1e3a8a; }
-        .r-addr { margin: 0; font-size: 12.5px; }
+        .r-college { margin: 0; font-size: var(--sm-college-fs); color: var(--sm-college-c, inherit); font-weight: var(--sm-college-fw); font-style: var(--sm-college-fst); font-family: var(--sm-college-ff, inherit); }
+        .r-addr { margin: 0; font-size: var(--sm-address-fs); color: var(--sm-address-c, inherit); font-weight: var(--sm-address-fw); font-style: var(--sm-address-fst); font-family: var(--sm-address-ff, inherit); }
         .r-title {
           display: inline-block;
           margin: 6px 0 0;
-          background: #1e3a8a;
-          color: #fff;
-          font-size: 12.5px;
-          font-weight: 700;
+          background: var(--sm-title-bg);
+          font-size: var(--sm-title-fs); color: var(--sm-title-c, inherit); font-weight: var(--sm-title-fw); font-style: var(--sm-title-fst); font-family: var(--sm-title-ff, inherit);
           letter-spacing: 3px;
           padding: 2px 18px;
           border-radius: 999px;
         }
-        .r-exam { margin: 4px 0 0; font-size: 13px; font-weight: 700; color: #b91c1c; }
+        .r-exam { margin: 4px 0 0; font-size: var(--sm-exam-fs); color: var(--sm-exam-c, inherit); font-weight: var(--sm-exam-fw); font-style: var(--sm-exam-fst); font-family: var(--sm-exam-ff, inherit); }
         .stats { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 12px 0 10px; }
         .stat {
           display: inline-flex;
@@ -351,63 +447,72 @@ export default function ResultSummaryPage() {
           background: #eff6ff;
           border-radius: 999px;
           padding: 3px 14px;
+          font-family: var(--sm-stats-ff, inherit);
+          font-style: var(--sm-stats-fst);
         }
-        .stat span { font-size: 11px; font-weight: 600; text-transform: uppercase; color: #1e3a8a; letter-spacing: 0.3px; }
-        .stat b { font-size: 15px; }
+        .stat span { font-size: calc(var(--sm-stats-fs) * 0.73); font-weight: 600; text-transform: uppercase; color: var(--sm-stats-c, var(--sm-accent)); letter-spacing: 0.3px; }
+        .stat b { font-size: var(--sm-stats-fs); font-weight: var(--sm-stats-fw); color: var(--sm-stats-c, inherit); }
         .stat.ok { background: #f0fdf4; border-color: #86efac; }
         .stat.ok span, .stat.ok b { color: #166534; }
         .stat.bad { background: #fef2f2; border-color: #fca5a5; }
         .stat.bad span, .stat.bad b { color: #b91c1c; }
-        .stat.main { background: #1e3a8a; border-color: #1e3a8a; }
+        .stat.main { background: var(--sm-accent); border-color: var(--sm-accent); }
         .stat.main span, .stat.main b { color: #fff; }
         .mini-tables { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-bottom: 8px; }
-        .mini { border-collapse: collapse; font-size: 12px; }
+        .mini { border-collapse: collapse; font-size: var(--sm-mini-fs); color: var(--sm-mini-c, inherit); font-weight: var(--sm-mini-fw); font-style: var(--sm-mini-fst); font-family: var(--sm-mini-ff, inherit); }
         .mini th, .mini td { border: 1px solid #94a3b8; padding: 2px 9px; text-align: center; }
-        .mini thead th { background: #1e3a8a; color: #fff; }
-        .mini thead tr + tr th { background: #dbeafe; color: #1e3a8a; }
+        .mini thead th { background: var(--sm-accent); color: #fff; }
+        .mini thead tr + tr th { background: #dbeafe; color: var(--sm-accent); }
         .mini .l { text-align: left; }
-        .r-note { margin: 6px 0; font-size: 12px; color: #475569; }
+        .r-note { margin: 6px 0; font-size: var(--sm-note-fs); color: var(--sm-note-c, inherit); font-weight: var(--sm-note-fw); font-style: var(--sm-note-fst); font-family: var(--sm-note-ff, inherit); }
         .tbl-wrap { overflow-x: auto; }
-        .sum { width: 100%; border-collapse: collapse; font-size: 12px; }
+        .sum { width: 100%; border-collapse: collapse; font-size: var(--sm-tbody-fs); }
         .sum th, .sum td { border: 1px solid #94a3b8; padding: 3px 5px; text-align: center; vertical-align: middle; }
-        .sum th { background: #1e3a8a; color: #fff; font-weight: bold; line-height: 1.15; }
-        .sum th.subj { font-size: 10.5px; min-width: 46px; }
-        .sum th.subj span { font-weight: normal; font-size: 9.5px; }
+        .sum th { background: var(--sm-thead-bg); font-size: var(--sm-thead-fs); color: var(--sm-thead-c, inherit); font-weight: var(--sm-thead-fw); font-style: var(--sm-thead-fst); font-family: var(--sm-thead-ff, inherit); line-height: 1.15; }
+        .sum td { color: var(--sm-tbody-c, inherit); font-weight: var(--sm-tbody-fw); font-style: var(--sm-tbody-fst); font-family: var(--sm-tbody-ff, inherit); }
+        .sum th.subj { font-size: calc(var(--sm-thead-fs) * 0.875); min-width: 46px; }
+        .sum th.subj span { font-weight: normal; font-size: calc(var(--sm-thead-fs) * 0.79); }
         .sum tbody tr:nth-child(even) { background: #f1f5f9; }
         .sum tr.fail { background: #fef2f2 !important; }
-        .sum td small { margin-left: 3px; font-size: 9.5px; color: #475569; }
+        .sum td small { margin-left: 3px; font-size: 0.8em; color: #475569; }
         .sum td { white-space: nowrap; }
         .sum td.fcell { color: #b91c1c; font-weight: 700; }
         .sum td.fcell small { color: #b91c1c; }
         .sum td.na { color: #94a3b8; }
         .l { text-align: left !important; }
-        .nm { white-space: nowrap; font-weight: 600; }
+        .sum td.nm { white-space: nowrap; font-size: var(--sm-name-fs); color: var(--sm-name-c, inherit); font-weight: var(--sm-name-fw); font-style: var(--sm-name-fst); font-family: var(--sm-name-ff, inherit); }
+        .sum td.rs { font-size: var(--sm-result-fs); color: var(--sm-result-c, inherit); font-weight: var(--sm-result-fw); font-style: var(--sm-result-fst); font-family: var(--sm-result-ff, inherit); }
         .b { font-weight: 700; }
         .pass { color: #166534; font-weight: 700; }
         .failtxt { color: #b91c1c; font-weight: 700; }
         .empty { padding: 14px !important; color: #64748b; font-style: italic; }
-        .r-foot { margin: 4px 0 0; font-size: 11px; color: #475569; }
-        .signs { display: flex; justify-content: space-between; margin-top: 46px; font-size: 13px; font-weight: 600; }
+        .r-foot { margin: 4px 0 0; font-size: var(--sm-note-fs); color: var(--sm-note-c, inherit); font-weight: var(--sm-note-fw); font-style: var(--sm-note-fst); font-family: var(--sm-note-ff, inherit); font-size: calc(var(--sm-note-fs) * 0.92); }
+        .signs { display: flex; justify-content: space-between; margin-top: 46px; font-size: var(--sm-signs-fs); color: var(--sm-signs-c, inherit); font-weight: var(--sm-signs-fw); font-style: var(--sm-signs-fst); font-family: var(--sm-signs-ff, inherit); }
         .sign { text-align: center; }
         .line { width: 190px; border-top: 1px solid #0f172a; margin-bottom: 4px; }
         @media print {
-          @page { size: A4 landscape; margin: 10mm; }
+          /* margin 0 = the browser prints no URL / date / page title at the edges; the white border
+             is the report's own padding, repeated on every printed page (box-decoration-break) */
           :global(html), :global(body) { margin: 0 !important; padding: 0 !important; }
           :global(aside), :global(header) { display: none !important; }
           :global(.flex-1.overflow-auto) { overflow: visible !important; padding: 0 !important; }
           :global(.flex.min-h-screen), :global(.flex.flex-1.flex-col) { display: block !important; }
           :global(body) { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
           :global(.no-print) { display: none !important; }
-          .report { border: none; border-radius: 0; padding: 0; }
+          .report { border: none; border-radius: 0; padding: 10mm; overflow: visible; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+          .r-wm { position: fixed; outline: none !important; }
           .tbl-wrap { overflow: visible; }
           .sum thead { display: table-header-group; }
           .sum tr { break-inside: avoid; }
-          .sum { font-size: 11px; }
           .sum th, .sum td { padding: 2px 4px; }
           .r-logo { height: 50px; width: 50px; }
           .stats { margin: 8px 0 6px; }
           .signs { margin-top: 34px; break-inside: avoid; }
         }
+      `}</style>
+      {/* paper size follows the saved / previewed design */}
+      <style jsx global>{`
+        @media print { @page { size: A4 ${cfg.orientation}; margin: 0; } }
       `}</style>
     </PanelLayout>
   )

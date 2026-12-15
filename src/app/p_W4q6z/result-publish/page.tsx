@@ -75,6 +75,11 @@ Type a subject name to send back only that subject, or leave empty to send back 
                 </div>
                 <DataTable columns={columns} data={(dept.results || []).map((r: any) => ({
                   ...r,
+                  // Session 41: GPA + grade and the failed subjects come from the transcript calculation
+                  gpa: <span className={r.grade === 'F' ? 'font-semibold text-red-700' : 'font-semibold text-gray-900'}>{r.gpa}{r.grade ? ` (${r.grade})` : ''}</span>,
+                  fail_count: r.fail_count
+                    ? <span className="text-red-700"><b>{r.fail_count}</b>{Array.isArray(r.fail_subjects) && r.fail_subjects.length ? ` — ${r.fail_subjects.join(', ')}` : ''}</span>
+                    : <span className="text-green-700">0</span>,
                   status: <Badge variant={r.status === 'approved' ? 'info' : 'warning'}>{r.status}</Badge>,
                 }))} emptyMessage="No results ready for this department" />
                 {hasApproved && (

@@ -57,7 +57,10 @@ export default function AppDownloads({ audience, heading }: { audience: 'student
         ))}
       </ul>
       <p className="mt-3 text-xs text-gray-500">
-        On the phone, allow &quot;Install unknown apps&quot; for your browser when Android asks.
+        If the browser warns &quot;This type of file can harm your device&quot;, tap <span className="font-semibold text-gray-700">Download anyway</span> — this is a normal Android warning for every app file.
+      </p>
+      <p className="mt-1 text-xs text-gray-500">
+        Then, on the phone, allow &quot;Install unknown apps&quot; for your browser when Android asks.
       </p>
     </div>
   )

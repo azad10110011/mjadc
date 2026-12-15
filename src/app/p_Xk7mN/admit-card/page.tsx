@@ -18,6 +18,8 @@ import { Printer, Download, Palette, ChevronDown, ChevronUp } from "lucide-react
 import { CardTemplate, CardAssets, Person, RoutineRow, cardHtml, buildPrintDoc } from "@/lib/idcard";
 import { drawCardPdf, loadImage, pageLayout } from "@/lib/cardPdf";
 import { CardDesigner, loadAssets } from "@/components/cards/CardDesigner";
+import { DesignPicker } from "@/components/designs/DesignPicker";
+import { usePickedDesign } from "@/lib/designLibrary";
 
 const ALL_GROUPS = [{ value: "", label: "All Groups" }];
 const ADMIT = [{ key: "admit", label: "Admit card" }];
@@ -83,9 +85,10 @@ const titleCase = (v: string | null | undefined): string =>
   String(v || "").toLowerCase().replace(/(^|[\s.'-])([\p{L}])/gu, (_m, p, c) => p + c.toUpperCase());
 
 /** This student's routine rows (only their own subjects), with paper labels from Exam Paper Selection. */
-const routineRowsFor = (s: AdmitStudent, routine: RoutineEntry[], labels: Record<string, string>): RoutineRow[] =>
+// Session 47: a routine row may hold a single paper ("English-1"); paperParent maps it to its subject.
+const routineRowsFor = (s: AdmitStudent, routine: RoutineEntry[], labels: Record<string, string>, paperParent: Record<string, string> = {}): RoutineRow[] =>
   routine
-    .map((r) => ({ ...r, subjects: r.subjects.filter((sub) => studentSubjects(s).some((mine) => sameSubject(mine, sub))) }))
+    .map((r) => ({ ...r, subjects: r.subjects.filter((sub) => studentSubjects(s).some((mine) => sameSubject(mine, paperParent[sub] || sub))) }))
     .filter((r) => r.subjects.length > 0)
     .map((r) => ({
       date: fmtDate(r.exam_date),
@@ -124,7 +127,11 @@ export default function AdminAdmitCardPage() {
   const [error, setError] = useState("");
   const [routine, setRoutine] = useState<RoutineEntry[]>([]);
   const [labels, setLabels] = useState<Record<string, string>>({});
-  const [tpl, setTpl] = useState<CardTemplate | null>(null);
+  const [paperParent, setPaperParent] = useState<Record<string, string>>({});
+  const [savedTpl, setTpl] = useState<CardTemplate | null>(null);
+  // Session 59: a saved design picked for this print ("Exam design 1"), else the default design.
+  const design = usePickedDesign<CardTemplate>("admit");
+  const tpl: CardTemplate | null = design.picked?.data ?? savedTpl;
   const [assets, setAssets] = useState<CardAssets | null>(null);
   const [showDesigner, setShowDesigner] = useState(false);
 
@@ -175,17 +182,23 @@ export default function AdminAdmitCardPage() {
           data: { configured: boolean; selections: { subject_id: number; paper_name?: string | null; paper_code?: string | null; subject_name?: string | null }[] };
         }>(`/admin/exam-papers?${pp}`);
         const map: Record<string, string> = {};
+        const parent: Record<string, string> = {};
         if (cfg.data.configured && cfg.data.selections?.length) {
           const counts = new Map<number, number>();
           cfg.data.selections.forEach((s) => counts.set(s.subject_id, (counts.get(s.subject_id) || 0) + 1));
           cfg.data.selections.forEach((s) => {
-            if (!s.subject_name || (counts.get(s.subject_id) || 0) > 1 || !s.paper_name) return;
-            map[s.subject_name] = s.paper_code ? `${s.paper_code} ${s.paper_name}` : s.paper_name;
+            if (!s.subject_name || !s.paper_name) return;
+            const label = s.paper_code ? `${s.paper_code} ${s.paper_name}` : s.paper_name;
+            map[s.paper_name] = label; // routine row holding the paper itself
+            parent[s.paper_name] = s.subject_name;
+            if ((counts.get(s.subject_id) || 0) === 1) map[s.subject_name] = label;
           });
         }
         setLabels(map);
+        setPaperParent(parent);
       } catch {
         setLabels({});
+        setPaperParent({});
       }
       // QR per student: an OPAQUE verify code (no student id in the link — Session 134), on the public site.
       const site = (process.env.NEXT_PUBLIC_SITE_URL || window.location.origin).replace(/\/+$/, "");
@@ -216,9 +229,9 @@ export default function AdminAdmitCardPage() {
         exam_label: examLabel,
         exam_name: examName,
         year,
-        __routine: routineRowsFor(s, routine, labels),
+        __routine: routineRowsFor(s, routine, labels, paperParent),
       })),
-    [students, examLabel, examName, year, routine, labels],
+    [students, examLabel, examName, year, routine, labels, paperParent],
   );
 
   const layout = tpl ? pageLayout(tpl) : null;
@@ -231,7 +244,7 @@ export default function AdminAdmitCardPage() {
     people.forEach((p) => { qrById[String(p.id)] = qrCodes[String(p.id)] || ""; });
     let html = buildPrintDoc(`Admit Cards - ${examLabel}`, tpl, people, "admit", assets, qrById);
     // one card under another (2 per A4 by default), page size from the design
-    html = html.replace("@page { margin: 8mm; size: auto; }", `@page { margin: 8mm; size: A4 ${layout?.landscape ? "landscape" : "portrait"}; }`);
+    html = html.replace("@page { margin: 0; size: auto; }", `@page { margin: 0; size: A4 ${layout?.landscape ? "landscape" : "portrait"}; }`);
     w.document.open(); w.document.write(html); w.document.close();
   };
 
@@ -319,6 +332,9 @@ export default function AdminAdmitCardPage() {
             <Select label="Group (Optional)" options={groupOptions} value={group} onChange={(e) => setGroup(e.target.value)} />
             <Input label="Student ID (Optional)" value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="Leave empty for all" />
           </div>
+          <DesignPicker list={design.list} pickedId={design.pickedId} setPickedId={design.setPickedId}
+            loaded={design.loaded} failed={design.failed}
+            note="Preview, Print and Download PDF use this saved design. Choose Default design to go back." />
           <div className="flex flex-wrap gap-2">
             <Button variant="primary" onClick={handleGenerate} disabled={loading || !cls || !examName || !year}>
               {loading ? "Loading..." : "Generate Admit Cards"}

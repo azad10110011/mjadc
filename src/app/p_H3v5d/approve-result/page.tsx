@@ -73,7 +73,8 @@ export default function ExamControllerApproveResultPage() {
     win.document.write(`
       <html><head><title>${detailTitle}</title>
       <style>
-        body { font-family: 'Times New Roman', Times, serif; padding: 20px; }
+        @page { margin: 0; } /* no URL / date printed at the paper edges */
+        body { font-family: 'Times New Roman', Times, serif; margin: 0; padding: 12mm; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
         h2 { text-align: center; margin-bottom: 20px; }
         table { width: 100%; border-collapse: collapse; font-size: 13px; }
         th, td { border: 1px solid black; padding: 4px 6px; text-align: center; }

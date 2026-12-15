@@ -10,7 +10,7 @@ import {
   ClipboardList, Upload, Download, CheckSquare,
   UserPlus, UserCog, ChevronLeft, ChevronDown, KeyRound, Receipt, MapPin, Type, Award, DollarSign, CreditCard,
   ArrowLeftRight, ShieldOff, ShieldCheck, Star, Landmark, History, Camera, Smartphone, FolderOpen, Bell,
-  MessageCircle, MessagesSquare, FileSpreadsheet } from 'lucide-react'
+  MessageCircle, MessagesSquare, FileSpreadsheet, Phone } from 'lucide-react'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui'
 import { useAuth } from '@/contexts/AuthContext'
@@ -18,6 +18,7 @@ import type { UserRole } from '@/types'
 import { canOpenPage, isAdminUser, normPath, pageKeyFor } from '@/lib/permissions'
 import { APP_KIND, APP_LOGIN, APP_MODE } from '@/lib/appMode'
 import { OfflineScreen } from '@/components/layout/OfflineScreen'
+import { StickyHScroll } from '@/components/layout/StickyHScroll'
 import { api } from '@/lib/api'
 import { buildNav, cachedMenuConfig, defaultHrefs, hrefKey, isExternal, loadMenuConfig, MENU_CHANGED_EVENT, type MenuConfig } from '@/lib/panelMenu'
 
@@ -102,6 +103,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
     { label: 'Dashboard', href: '/p_Xk7mN', icon: <LayoutDashboard className="h-4 w-4" /> },
     { label: 'Push Notifications', href: '/p_Xk7mN/notifications', icon: <Bell className="h-4 w-4" /> },
     { label: 'Messages (All)', href: '/p_Xk7mN/messages', icon: <MessagesSquare className="h-4 w-4" /> },
+    { label: 'Audio / Video Calls', href: '/p_Xk7mN/calls', icon: <Phone className="h-4 w-4" /> },
     { label: 'Mobile App Downloads', href: '/p_Xk7mN/app-downloads', icon: <Smartphone className="h-4 w-4" /> },
     { label: 'Notices', href: '/p_Xk7mN/notices', icon: <FileText className="h-4 w-4" /> },
     { label: 'Internal Exam Management', icon: <GraduationCap className="h-4 w-4" />, children: [
@@ -203,6 +205,7 @@ export const panelNav: Record<PanelRole, NavItem[]> = {
     { label: 'My Teachers', href: '/p_G9n4s/teachers', icon: <Users className="h-4 w-4" /> },
     { label: 'Messages', href: '/p_G9n4s/messages', icon: <MessageCircle className="h-4 w-4" /> },
     { label: 'My Results', href: '/p_G9n4s/results', icon: <GraduationCap className="h-4 w-4" /> },
+    { label: 'Exam Routine', href: '/p_G9n4s/exam-routine', icon: <Calendar className="h-4 w-4" /> },
     { label: 'My Attendance', href: '/p_G9n4s/attendance', icon: <UserCheck className="h-4 w-4" /> },
     { label: 'Pay Fees', href: '/p_G9n4s/pay-fees', icon: <DollarSign className="h-4 w-4" /> },
   ],
@@ -689,6 +692,8 @@ export function PanelLayout({ children, role, title }: PanelLayoutProps) {
           )}
         </header>
         <main className="min-w-0 flex-1 overflow-auto p-3 sm:p-4 lg:p-6">
+          {/* Session 42: frozen bottom scrollbar for whichever wide table is on screen (every panel page) */}
+          <StickyHScroll />
           {pageAllowed ? children : (
             <div className="mx-auto mt-10 max-w-md rounded-xl border border-gray-200 bg-white p-6 text-center shadow-sm">
               <ShieldOff className="mx-auto h-10 w-10 text-red-500" />

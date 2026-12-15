@@ -4,13 +4,14 @@
 // By default the student sees only the summary: GPA when passed, failed subject names when failed.
 // When the admin has turned ON online QR verification for this student + exam, the full official
 // transcript is shown and can be printed / saved as PDF.
+// Session 44: lists the student's published results (newest opened automatically) instead of a
+// blind exam-name dropdown.
 
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
 import { PanelLayout } from '@/components/layout'
-import { Button, Select, Card, CardContent } from '@/components/ui'
+import { Button, Card, CardContent } from '@/components/ui'
 import { api } from '@/lib/api'
-import { useExamNames } from '@/lib/catalog'
 import {
   TranscriptSheet, transcriptVerifyUrl, useCollegeLogo, type TranscriptData,
 } from '@/components/transcript/TranscriptGenerator'
@@ -32,32 +33,31 @@ interface MyResult {
   transcript?: TranscriptData
 }
 
+interface PublishedExam {
+  exam_id: number
+  exam_name: string
+  year: string
+  class: string
+}
+
 export default function StudentResultsPage() {
-  const EXAM_NAMES = useExamNames()
   const logoSrc = useCollegeLogo()
   const [config] = useTranscriptConfig()
-  const [studentClass, setStudentClass] = useState<string>('')
-  const [examName, setExamName] = useState('')
+  const [published, setPublished] = useState<PublishedExam[] | null>(null)
+  const [examId, setExamId] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<MyResult | null>(null)
   const [qr, setQr] = useState('')
   const [message, setMessage] = useState('')
 
-  useEffect(() => {
-    api.get<{ data?: { student?: { class?: string } } }>('/student/dashboard')
-      .then((r) => setStudentClass(r.data?.student?.class || ''))
-      .catch(() => {})
-  }, [])
-
-  const exams = (studentClass && EXAM_NAMES[studentClass]) || ['Half Yearly', 'Pre-Test', 'Test', 'Final']
-
-  const handleSearch = async () => {
-    if (!examName) return
+  const openExam = async (id: number) => {
+    setExamId(id)
     setLoading(true)
+    setResult(null)
     setMessage('')
     setQr('')
     try {
-      const r = await api.get<{ data: MyResult }>(`/student/results?exam_name=${encodeURIComponent(examName)}`)
+      const r = await api.get<{ data: MyResult }>(`/student/results?exam_id=${id}`)
       setResult(r.data)
       const url = r.data.transcript ? transcriptVerifyUrl(r.data.transcript) : null
       if (url) setQr(await QRCode.toDataURL(url, { margin: 0, width: 220, errorCorrectionLevel: 'M' }))
@@ -69,21 +69,45 @@ export default function StudentResultsPage() {
     }
   }
 
+  useEffect(() => {
+    let alive = true
+    api.get<{ data: PublishedExam[] }>('/student/results/published')
+      .then((r) => {
+        if (!alive) return
+        const list = r.data || []
+        setPublished(list)
+        if (list.length) openExam(list[0].exam_id)
+      })
+      .catch(() => { if (alive) setPublished([]) })
+    return () => { alive = false }
+  }, [])
+
   const passed = result?.status === 'Passed'
 
   return (
     <PanelLayout role="student" title="My Results">
       <Card className="mb-6 no-print">
         <CardContent className="pt-6">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <div className="flex-1">
-              <Select label="Select Exam" value={examName} onChange={(e) => setExamName(e.target.value)}
-                options={exams.map((e) => ({ value: e, label: e }))} placeholder="Choose exam" />
+          <p className="mb-3 text-sm font-semibold text-gray-700">Published Results</p>
+          {published === null ? (
+            <p className="text-sm text-gray-500">Loading...</p>
+          ) : published.length === 0 ? (
+            <p className="flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm text-gray-600">
+              <Info className="mt-0.5 h-4 w-4 shrink-0" /> No result has been published for you yet.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {published.map((e) => (
+                <button key={e.exam_id} type="button" disabled={loading} onClick={() => openExam(e.exam_id)}
+                  className={`rounded-full border px-4 py-1.5 text-sm font-medium transition ${examId === e.exam_id
+                    ? 'border-blue-900 bg-blue-900 text-white'
+                    : 'border-gray-300 bg-white text-gray-700 hover:border-blue-900 hover:text-blue-900'}`}>
+                  {e.exam_name} {e.year}
+                </button>
+              ))}
             </div>
-            <Button onClick={handleSearch} disabled={!examName || loading} className="w-full sm:w-auto">
-              {loading ? 'Loading...' : 'View Result'}
-            </Button>
-          </div>
+          )}
+          {loading && <p className="mt-3 text-sm text-gray-500">Loading result...</p>}
           {message && (
             <p className="mt-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <Info className="mt-0.5 h-4 w-4 shrink-0" /> {message}

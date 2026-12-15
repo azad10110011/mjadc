@@ -9,6 +9,8 @@ import { CardTemplate, CardAssets, Person, buildPrintDoc, niceDate } from '@/lib
 import { StudentFilters, filterStudents, EMPTY_STUDENT_FILTERS, StudentFilterState } from '@/components/students/StudentFilters'
 // Session 36: the designer now lives in a shared component (the Admit Card page uses it too).
 import { CardDesigner, ID_AUDIENCES as AUDIENCES, inputCls, loadAssets, qrFor } from '@/components/cards/CardDesigner'
+import { DesignPicker } from '@/components/designs/DesignPicker'
+import { usePickedDesign, type DesignDocType } from '@/lib/designLibrary'
 
 type Audience = 'students' | 'teachers' | 'staff'
 const Designer = () => <CardDesigner />
@@ -17,6 +19,8 @@ const Designer = () => <CardDesigner />
 
 function Printer() {
   const [type, setType] = useState<Audience>('students')
+  // Session 59: a saved design picked for this print — used for everyone (personal designs are skipped).
+  const design = usePickedDesign<CardTemplate>(`id_${type}` as DesignDocType)
   const [people, setPeople] = useState<Person[]>([])
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<Set<number>>(new Set())
@@ -69,7 +73,8 @@ function Printer() {
       const qrMap: Record<string, string> = {}
       for (const p of chosen) qrMap[String(p.id)] = await qrFor(p)
       // Each person prints with their own saved design if they have one, else the general template.
-      const templateFor = (p: Person) => personTemplates[String(p.id)] || tpl
+      const picked = design.picked?.data
+      const templateFor = (p: Person) => picked || personTemplates[String(p.id)] || tpl
       const doc = buildPrintDoc(`${type} ID Cards`, templateFor, chosen, type, assets, qrMap)
       const win = window.open('', '_blank')
       if (!win) { alert('Popup blocked. Please allow popups for this site.'); return }
@@ -89,6 +94,9 @@ function Printer() {
             {AUDIENCES.map((a) => <option key={a.key} value={a.key}>{a.label}</option>)}
           </select>
         </div>
+        <DesignPicker list={design.list} pickedId={design.pickedId} setPickedId={design.setPickedId}
+          loaded={design.loaded} failed={design.failed} className="self-center"
+          note="Everyone selected prints with this design (personal designs are not used)." />
         {type !== 'students' && (
           <div className="min-w-[220px] flex-1">
             <label className="mb-1 block text-sm font-medium text-gray-700">Search</label>

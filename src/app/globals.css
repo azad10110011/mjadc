@@ -56,6 +56,20 @@ body {
   header, footer, nav, .no-print {
     display: none !important;
   }
+  /* Session 48: no browser header/footer (page URL, date, title) on ANY printout — the browser
+     draws them inside the page margin, so the margin is 0 and the white border is the body's
+     padding, repeated on every printed page. Pages with their own print layout (transcript,
+     result summary, mark entry form, My Results) reset body padding to 0 themselves. */
+  @page { margin: 0; }
+  /* white paper: no gray panel background below the content */
+  html, .min-h-screen { background: #fff !important; }
+  .min-h-screen { min-height: 0 !important; }
+  body {
+    padding: 10mm;
+    background: #fff !important;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
 }
 
 .responsive-table {
